@@ -1,0 +1,17 @@
+[project]
+name = "homelab-ai"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+dynamic = ["version"]
+
+[tool.ruff]
+line-length = 130
+target-version = "py311"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = [
+    # Starlette's test client asks for another HTTP library; httpx is what the hub uses, so the tests keep it
+    "ignore:Using `httpx` with `starlette.testclient`",
+]

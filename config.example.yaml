@@ -1,0 +1,29 @@
+# HomeLabAIsrv settings. install.sh copies this to config.yaml (which git ignores) and sets role and name.
+# After a change: sudo systemctl restart homelab-ai-node (or homelab-ai-hub)
+
+role: node                  # node, hub, or both (one machine can be the hub and a node)
+
+# A node runs this machine's AI models, for the hub only. It speaks OpenAI's API.
+node:
+  name: ""                  # empty = this machine's host name; e.g. gpu-node, as in gpu-node.ai.example.com
+  listen: "0.0.0.0:8801"
+  key_file: "state/node_key.json"   # Hash of the node's key; make one with: python -m homelab_ai node init
+  # Who may connect at all; the key is checked as well. Add your lab network, such as 192.168.1.0/24,
+  # here or with: install.sh --allow 192.168.1.0/24
+  allowed_cidrs:
+    - "127.0.0.1/32"
+    - "::1/128"
+  trusted_proxies:          # Proxies whose X-Forwarded-For is believed
+    - "127.0.0.1/32"
+    - "::1/128"
+
+# The hub is the one AI address for apps. Keys, queue, usage and vendors come in later phases (docs/PLAN.md).
+hub:
+  listen: "0.0.0.0:8800"
+  public_url: "https://ai.example.com"
+  allowed_cidrs:            # Who may connect at all; add your lab network as for the node
+    - "127.0.0.1/32"
+    - "::1/128"
+  trusted_proxies:          # e.g. a reverse proxy such as Caddy on the same machine
+    - "127.0.0.1/32"
+    - "::1/128"
