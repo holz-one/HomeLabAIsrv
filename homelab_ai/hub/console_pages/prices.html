@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Prices{% endblock %}
+{% block main %}
+<h1>Prices</h1>
+<p class="muted">USD per million tokens. Each price applies from its date on, so a new price doesn't change the cost of
+what was used before. A key with a spending cap may use only models that have a price.</p>
+<table>
+  <thead><tr><th>Kind</th><th>Model</th><th>From</th><th class="n">Input</th><th class="n">Output</th><th class="n">Cached</th>
+      <th class="n">Write 5m</th><th class="n">Write 1h</th><th>Also</th><th>Source</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr><td>{{ r.kind }}</td><td><code>{{ r.model }}</code></td><td>{{ r.valid_from }}</td>
+      {% for c in ["input", "output", "cache_read", "cache_write_5m", "cache_write_1h"] %}
+        <td class="n">{{ "%g"|format(r[c]|float) if r[c] is not none else "-" }}</td>
+      {% endfor %}
+      <td>{% if r.long_from %}over {{ "{:,}".format(r.long_from) }} prompt tokens: {{ "%g"|format(r.long_input|float) }} / {{ "%g"|format(r.long_output|float) }}{% endif %}
+          {% if r.peak_hours %}x{{ "%g"|format(r.peak_factor|float) }} at {{ r.peak_hours }} UTC{% endif %}</td>
+      <td class="muted">{{ r.source or "" }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<h2>Set a price</h2>
+<form method="post" class="stack panel">
+  <input type="hidden" name="token" value="{{ token }}">
+  <div class="row">
+    <label>Vendor <select name="kind">{% for k in kinds %}<option>{{ k }}</option>{% endfor %}</select></label>
+    <label>Model id <input name="model" required placeholder="such as kimi-k3.1-pro"></label>
+    <label>From <input type="date" name="valid_from" value="{{ today }}"></label>
+  </div>
+  <div class="row">
+    <label>Input <input name="input" inputmode="decimal" required></label>
+    <label>Output <input name="output" inputmode="decimal" required></label>
+    <label>Cached input <input name="cache_read" inputmode="decimal" placeholder="as input"></label>
+    <label>Cache writes, 5 min <input name="cache_write_5m" inputmode="decimal"></label>
+    <label>Cache writes, 1 h <input name="cache_write_1h" inputmode="decimal"></label>
+  </div>
+  <button>Save the price</button>
+  <p class="muted">Peak hours and prices for long prompts are set with <code>hub set-price</code>.</p>
+</form>
+{% endblock %}

@@ -20,6 +20,7 @@ homelab_ai/
   hub/guard.py    the embedding guard
   hub/prices.py   vendors' prices, and what a request cost
   hub/batches.py  /v1/files and /v1/batches, and the runner that sends batches' requests
+  hub/console.py  the console's pages (hub/console_pages/: Jinja2 templates and CSS)
   hub/vendors/    Anthropic, Gemini, DeepSeek and Kimi, as nodes inside the hub
 tests/            pytest; tests/hubkit.py has fake nodes and a throwaway PostgreSQL
 install.sh        installs a role as systemd services

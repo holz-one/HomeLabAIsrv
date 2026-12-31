@@ -98,9 +98,10 @@ requests per minute, requests at once, and a spending cap on vendors per day or 
    records, Ollama's `/api/*`; the embedding guard and node priorities~~: done, installed on the hub's machine
 5. ~~Vendors: Anthropic, Gemini, DeepSeek and Kimi adapters, the price table, spending caps~~: done
    ([vendors](vendors.md)), installed on the hub's machine
-6. **Batch API** ← now: `/v1/files` and `/v1/batches`, run by the hub behind interactive work ([batches](batches.md)).
-   Next: the vendors' own batch APIs, at half price
-7. Hub console: keys, nodes, vendors, usage and costs
+6. ~~Batch API~~: done, `/v1/files` and `/v1/batches`, run by the hub behind interactive work ([batches](batches.md)).
+   Later: the vendors' own batch APIs, at half price
+7. **Hub console: keys, nodes, vendors, usage and costs** ← now ([console](console.md)): admin keys, sessions, a log of
+   changes. Node and vendor keys stay in the terminal
 8. Move DuckLakeHouse and the apps (Open WebUI, …) to the hub's `/v1`, then remove DuckLakeHouse's AI code
    (`aisrv.py`, `ai_backends/`, `ollama_api.py`, `model_downloads.py`, the `/v1`, `/api`, `/ai` routes and the `ai` schema)
 9. The GPU node

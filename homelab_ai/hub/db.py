@@ -10,6 +10,7 @@ The hub's PostgreSQL database: its schema, and what the hub and its commands kee
   request_bodies  prompts and replies, only for app keys whose keep_bodies is "full"
   files           files apps upload for batches, and the batches' output files
   batches, batch_items   batches of requests (OpenAI's Batch API), and their requests until the output is made
+  admin_keys, console_sessions, console_log   who may sign in to the console, who is signed in, and what they changed
 
 The schema is made, and brought up to date, when the hub starts or `python -m homelab_ai hub init` runs.
 """
@@ -204,6 +205,34 @@ MIGRATIONS = [
 
     ALTER TABLE requests ADD COLUMN batch_id text;   -- the batch it was part of
     """,
+    """
+    CREATE TABLE admin_keys (                          -- keys that sign in to the console
+        id          text PRIMARY KEY,
+        name        text NOT NULL,
+        hash        text NOT NULL,
+        created_at  timestamptz NOT NULL DEFAULT now(),
+        last_login_at timestamptz,
+        revoked_at  timestamptz
+    );
+
+    CREATE TABLE console_sessions (
+        hash        text PRIMARY KEY,                  -- SHA-256 of the session's cookie
+        admin_key_id text NOT NULL REFERENCES admin_keys (id) ON DELETE CASCADE,
+        created_at  timestamptz NOT NULL DEFAULT now(),
+        expires_at  timestamptz NOT NULL,
+        client_ip   inet
+    );
+
+    CREATE TABLE console_log (                         -- what was changed in the console, and by whom
+        id          bigserial PRIMARY KEY,
+        at          timestamptz NOT NULL DEFAULT now(),
+        admin_key_id text,
+        admin_name  text,
+        action      text NOT NULL,
+        detail      jsonb,
+        client_ip   inet
+    );
+    """,
 ]
 PRICE_COLUMNS = ("kind", "model", "valid_from", "input", "output", "cache_read", "cache_write_5m", "cache_write_1h",
                  "long_from", "long_input", "long_output", "long_cache_read", "long_cache_write_5m", "long_cache_write_1h",
@@ -290,9 +319,56 @@ def app_keys(conn, include_revoked: bool = False) -> list[dict[str, Any]]:
     return conn.execute(f"SELECT * FROM app_keys {where} ORDER BY created_at").fetchall()
 
 
+APP_KEY_LIMITS = ("models", "priority", "rpm", "max_parallel", "keep_bodies", "usd_per_day", "usd_per_month")
+
+
+def set_app_key(conn, key_id: str, **changes) -> bool:
+    """Changes an app key's limits (APP_KEY_LIMITS); None is no limit, for the numbers."""
+    unknown = set(changes) - set(APP_KEY_LIMITS)
+    if unknown:
+        raise ValueError(f"An app key has no {', '.join(sorted(unknown))}")
+    if changes.get("priority", "interactive") not in PRIORITIES:
+        raise ValueError(f"priority must be one of {', '.join(PRIORITIES)}")
+    if changes.get("keep_bodies", "none") not in KEEP_BODIES:
+        raise ValueError(f"keep_bodies must be one of {', '.join(KEEP_BODIES)}")
+    for name in ("rpm", "max_parallel", "usd_per_day", "usd_per_month"):
+        if changes.get(name) is not None and changes[name] <= 0:
+            raise ValueError(f"{name} must be above 0, or empty for no limit")
+    if not changes:
+        return True
+    sets = ", ".join(f"{name} = %s" for name in changes)
+    values = [list(v) if name == "models" else v for name, v in changes.items()]
+    return conn.execute(f"UPDATE app_keys SET {sets} WHERE id = %s AND revoked_at IS NULL",
+                        (*values, key_id)).rowcount == 1
+
+
 def revoke_app_key(conn, key_id: str) -> bool:
     return conn.execute("UPDATE app_keys SET revoked_at = now() WHERE id = %s AND revoked_at IS NULL",
                         (key_id,)).rowcount == 1
+
+
+# -- Admin keys, for the console ------------------------------------------------------
+def new_admin_key(conn, name: str) -> tuple[str, dict[str, Any]]:
+    """Makes an admin key. Returns the key, which is shown once, and its row."""
+    if not name.strip():
+        raise ValueError("An admin key needs a name, such as the person's")
+    key, record = keys.new_key("admin")
+    row = conn.execute("INSERT INTO admin_keys (id, name, hash) VALUES (%s, %s, %s) RETURNING *",
+                       (record["id"], name.strip(), record["hash"])).fetchone()
+    return key, row
+
+
+def admin_keys(conn) -> list[dict[str, Any]]:
+    return conn.execute("SELECT id, name, created_at, last_login_at, revoked_at FROM admin_keys ORDER BY created_at").fetchall()
+
+
+def revoke_admin_key(conn, key_id: str) -> bool:
+    """Revokes the key, and signs it out of the console."""
+    with conn.transaction():
+        done = conn.execute("UPDATE admin_keys SET revoked_at = now() WHERE id = %s AND revoked_at IS NULL",
+                            (key_id,)).rowcount == 1
+        conn.execute("DELETE FROM console_sessions WHERE admin_key_id = %s", (key_id,))
+    return done
 
 
 # -- Nodes ------------------------------------------------------------------------
@@ -316,6 +392,8 @@ def put_node(conn, master: str, name: str, url: str, key: str, priority: int = 1
 
 
 def set_node(conn, name: str, enabled: bool | None = None, priority: int | None = None) -> bool:
+    if priority is not None and not 0 <= priority <= 1_000_000:
+        raise ValueError("A node's priority is a number from 0 up; lower goes first")
     return conn.execute("UPDATE nodes SET enabled = coalesce(%s, enabled), priority = coalesce(%s, priority) WHERE name = %s",
                         (enabled, priority, name)).rowcount == 1
 

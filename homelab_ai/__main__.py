@@ -25,6 +25,9 @@ python -m homelab_ai <command>
   hub set-price KIND MODEL --input USD --output USD [--cache-read USD] [--cache-write USD] [--cache-write-1h USD]
                 [--from DATE] [--peak-hours '1-5 01:00-04:00' --peak-factor 2]
   hub usage [--days N]                       requests, tokens and cost per app and model
+  hub new-admin-key NAME                     a key to sign in to the hub's console (/console), shown once
+  hub admin-keys                             the admin keys, without the keys themselves
+  hub revoke-admin-key ID                    the key stops working, and is signed out of the console
   hub batches [--limit N]                    every app's batches: status, requests done and failed
   hub cancel-batch ID                        stop a batch: what is on its way finishes, the rest isn't sent
   hub check-embeddings MODEL --texts FILE    whether the nodes with an embedding model make the same vectors
@@ -266,6 +269,23 @@ def hub_command(args) -> int:
                   f"{float(row['output']):g} out per million tokens. The hub uses it within seconds.")
         elif args.action == "check-embeddings":
             return _check_embeddings(cfg, conn, db, args)
+        elif args.action == "new-admin-key":
+            key, row = db.new_admin_key(conn, args.name)
+            print(f"Admin key for {row['name']}. It is shown only now:\n\n  {key}\n")
+            print(f"Key id {row['id']}. Sign in at {cfg['hub']['public_url'].rstrip('/')}/console with it.")
+        elif args.action == "admin-keys":
+            rows = db.admin_keys(conn)
+            if not rows:
+                print("No admin keys yet: python -m homelab_ai hub new-admin-key NAME")
+            for r in rows:
+                state = f"revoked {r['revoked_at']:%Y-%m-%d}" if r["revoked_at"] else "works"
+                seen = f"last signed in {r['last_login_at']:%Y-%m-%d %H:%M}" if r["last_login_at"] else "never signed in"
+                print(f"{r['id']}  {r['name']:<20} made {r['created_at']:%Y-%m-%d}  {seen}  {state}")
+        elif args.action == "revoke-admin-key":
+            if not db.revoke_admin_key(conn, args.id):
+                print(f"There is no admin key {args.id} that works", file=sys.stderr)
+                return 1
+            print(f"Admin key {args.id} revoked, and signed out of the console.")
         elif args.action in ("batches", "cancel-batch"):
             from .hub.batches import Store
             store = Store(lambda work: work(conn), lambda: cfg["hub"]["batch_keep_days"])
@@ -505,6 +525,11 @@ def main(argv=None) -> int:
     q.add_argument("--peak-factor", type=float, help="the prices are times this at peak hours")
     q = hub.add_parser("usage")
     q.add_argument("--days", type=int, default=7)
+    q = hub.add_parser("new-admin-key")
+    q.add_argument("name", help="who it is for")
+    hub.add_parser("admin-keys")
+    q = hub.add_parser("revoke-admin-key")
+    q.add_argument("id")
     q = hub.add_parser("batches")
     q.add_argument("--limit", type=int, default=50)
     q = hub.add_parser("cancel-batch")

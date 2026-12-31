@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}New app key{% endblock %}
+{% block main %}
+<h1>App key for {{ row.name }}</h1>
+<p>It is shown only now. Copy it into the app's settings; the hub keeps only a hash of it.</p>
+<p class="secret"><code>{{ key }}</code></p>
+<p>Key id <code>{{ row.id }}</code>. Apps send it as <code>Authorization: Bearer &lt;key&gt;</code>, with
+<code>base_url</code> the hub's address and <code>/v1</code>.</p>
+<p><a href="/console/keys">Back to the app keys</a></p>
+{% endblock %}

@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Sign in{% endblock %}
+{% block main %}
+<section class="login">
+  <h1>Sign in</h1>
+  <p>With an admin key. On the hub's machine, <code>python -m homelab_ai hub new-admin-key NAME</code> makes one.</p>
+  <form method="post" action="/console/login">
+    <input type="hidden" name="next" value="{{ next }}">
+    <label>Admin key <input type="password" name="key" autocomplete="current-password" placeholder="hladm_..." required autofocus></label>
+    <button>Sign in</button>
+  </form>
+</section>
+{% endblock %}

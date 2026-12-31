@@ -7,6 +7,7 @@ The hub's web service: the one AI address for the lab's apps. Every address but 
                           OpenAI's API; each request goes to a node that has the model (forward.py)
   /api/*                  Ollama's API, for apps written for Ollama (ollama.py)
   /v1/files, /v1/batches  OpenAI's Batch API: files of requests, run when nodes have time (batches.py)
+  /console                the console, for admins: usage, nodes and vendors, app keys, prices, batches (console.py)
   /hub/status             the nodes, their models and slots, the queue, the batches, and the embedding guard's checks
 """
 
@@ -26,7 +27,7 @@ from starlette.routing import Route
 
 from .. import VERSION, config
 from ..security import Guard
-from . import batches, db, ollama
+from . import batches, console, db, ollama
 from .auth import AppKeys
 from .forward import Forwarder, HubError
 from .prices import Prices
@@ -230,6 +231,9 @@ def create_app(cfg: dict[str, Any] | None = None, get_cfg: Callable[[], dict[str
             database.close()
             batch_db.close()
 
+    parts = type("Hub", (), {"registry": registry, "queue": queue, "keys": app_keys, "usage": usage, "ready": ready,
+                             "database": database, "forwarder": forwarder, "prices": prices, "vendors": vendor_way,
+                             "refresh_keys": staticmethod(refresh_keys), "batches": store, "runner": runner})
     app = Starlette(routes=[
         Route("/health", health),
         Route("/hub/status", status),
@@ -238,12 +242,9 @@ def create_app(cfg: dict[str, Any] | None = None, get_cfg: Callable[[], dict[str
         Route("/v1/completions", completions, methods=["POST"]),
         Route("/v1/embeddings", embeddings, methods=["POST"]),
         *batches.routes(store, runner, hub_cfg),
+        *console.routes(parts, database.run, hub_cfg),
         *ollama.routes(forwarder, registry, client_ip),
     ], lifespan=lifespan)
-    guarded = Guard(app, hub_cfg, app_keys.accepts)
-    # for tests and commands
-    guarded.hub = type("Hub", (), {"registry": registry, "queue": queue, "keys": app_keys, "usage": usage, "ready": ready,
-                                   "database": database, "forwarder": forwarder, "prices": prices, "vendors": vendor_way,
-                                   "refresh_keys": staticmethod(refresh_keys),
-                                   "batches": store, "runner": runner})
+    guarded = Guard(app, hub_cfg, app_keys.accepts, own_login=("/console",))
+    guarded.hub = parts  # for tests and commands
     return guarded

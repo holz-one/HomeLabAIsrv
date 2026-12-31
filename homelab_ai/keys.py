@@ -3,6 +3,7 @@ Access keys. A key looks like  hln_1a2b3c4d_<43 random characters>:
 
   hln_  a node's key, which only the hub uses
   hla_  an app's key for the hub
+  hladm_  an admin's key, to sign in to the hub's console
 
 The middle part names the key in logs and lists. Only a SHA-256 hash of the whole key is stored: the keys are random
 and long, so a slow password hash adds nothing. The key itself is shown once, when it is made.
@@ -17,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-PREFIXES = {"node": "hln", "app": "hla"}
+PREFIXES = {"node": "hln", "app": "hla", "admin": "hladm"}
 
 
 def _hash(key: str) -> str:

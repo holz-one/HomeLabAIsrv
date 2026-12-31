@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Log{% endblock %}
+{% block main %}
+<h1>What was changed here</h1>
+<table>
+  <thead><tr><th>When</th><th>Who</th><th>What</th><th>Details</th><th>From</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr><td>{{ r.at.strftime("%Y-%m-%d %H:%M:%S") }}</td><td>{{ r.admin_name }}</td><td>{{ r.action }}</td>
+        <td class="details">{% if r.detail %}{% for k, v in r.detail.items() if v not in (none, "", []) %}{{ k }}: {{ v }}{% if not loop.last %}; {% endif %}{% endfor %}{% endif %}</td>
+        <td>{{ r.client_ip or "" }}</td></tr>
+  {% else %}
+    <tr><td colspan="5" class="muted">Nothing yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<h2>Admin keys</h2>
+<p class="muted">Made and revoked on the hub's machine: <code>hub new-admin-key NAME</code>, <code>hub revoke-admin-key ID</code>.</p>
+<table>
+  <thead><tr><th>Id</th><th>Name</th><th>Made</th><th>Last signed in</th><th>State</th></tr></thead>
+  <tbody>
+  {% for a in admins %}
+    <tr><td><code>{{ a.id }}</code></td><td>{{ a.name }}</td><td>{{ a.created_at.strftime("%Y-%m-%d") }}</td>
+        <td>{{ a.last_login_at.strftime("%Y-%m-%d %H:%M") if a.last_login_at else "never" }}</td>
+        <td>{{ "revoked " ~ a.revoked_at.strftime("%Y-%m-%d") if a.revoked_at else "works" }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}
