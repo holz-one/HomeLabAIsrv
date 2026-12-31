@@ -2,12 +2,13 @@
 Sends an app's request to a node, and records it.
 
   1. The model: which nodes have it, and whether the app's key may use it.
-  2. The key's limits: requests per minute and at once.
+  2. The key's limits: requests per minute and at once, and for a vendor's model its spending cap.
   3. The queue: waits for a free place on a node that is up (queue.py).
   4. The node: a node that can't be reached, or answers 429 or 503, is passed over for another that has the model,
      up to three tries.
   5. The reply: passed on as it comes; a streamed one a piece at a time. The usage (tokens, times, where it ran) goes to
-     the requests table; with keep_bodies = full, the prompt and the reply as well.
+     the requests table, with the cost of a vendor's reply (prices.py); with keep_bodies = full, the prompt and the
+     reply as well.
 
 The API of the app (OpenAI's or Ollama's) is turned into this module's form by its caller: a JSON body in OpenAI's form
 in, and a JSON reply or a stream of OpenAI's chunks (as dicts) out.
@@ -25,14 +26,16 @@ from typing import Any
 import httpx
 
 from .auth import AppKey, AppKeys
+from .prices import Prices, Usage
 from .queue import NoTarget, Queue, QueueTimeout
-from .registry import LOCAL, Registry, Target
+from .registry import Registry, Target
 from .usage import UsageWriter
+from .vendors import APP_HEADER
 
 logger = logging.getLogger("homelab_ai.hub")
 
 PATHS = {"chat": "/v1/chat/completions", "completion": "/v1/completions", "embedding": "/v1/embeddings"}
-VENDORS = {"claude", "anthropic", "gemini", "google", "openai"}  # phase 5
+VENDOR_WORDS = {"claude", "anthropic", "gemini", "google", "openai", "deepseek", "kimi", "moonshot"}  # names apps use for vendors
 TRIES = 3
 NODE_TIMEOUT = httpx.Timeout(connect=5, read=600, write=60, pool=5)  # read: a slow board may take minutes for a long reply
 
@@ -52,6 +55,7 @@ class Answer:
     body: Any = None                                   # the node's JSON reply, or its bytes if it wasn't JSON
     stream: AsyncIterator[dict[str, Any]] | None = None  # OpenAI's chunks, as dicts
     node: str | None = None
+    headers: dict[str, str] = field(default_factory=dict)  # such as Retry-After, from a node or vendor that is busy
 
 
 @dataclass
@@ -66,6 +70,7 @@ class Call:
     t0: float = field(default_factory=time.perf_counter)
     row: dict[str, Any] = field(default_factory=dict)
     counted: bool = False
+    vendor: str | None = None  # anthropic, gemini: the kind of vendor it went to
 
     def ms(self) -> int:
         return round((time.perf_counter() - self.t0) * 1000)
@@ -75,7 +80,10 @@ class Call:
             return
         self.row["prompt_tokens"] = usage.get("prompt_tokens")
         self.row["completion_tokens"] = usage.get("completion_tokens")
-        self.row["cached_tokens"] = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+        details = usage.get("prompt_tokens_details") or {}
+        self.row["cached_tokens"] = details.get("cached_tokens")
+        self.row["cache_write_tokens"] = details.get("cache_write_tokens")
+        self.row["cache_write_1h_tokens"] = details.get("cache_write_1h_tokens")
         self.row["reasoning_tokens"] = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
 
 
@@ -89,9 +97,10 @@ def _error_text(body: Any) -> str | None:
 
 class Forwarder:
     def __init__(self, client: httpx.AsyncClient, registry: Registry, queue: Queue, keys: AppKeys, usage: UsageWriter,
-                 queue_timeout=lambda: 120):
+                 queue_timeout=lambda: 120, prices: Prices | None = None):
         self.client, self.registry, self.queue, self.keys, self.usage = client, registry, queue, keys, usage
         self.queue_timeout = queue_timeout
+        self.prices = prices or Prices()
 
     # -- Bookkeeping -------------------------------------------------------------
     def _finish(self, call: Call, status: int, error: str | None = None, reply: Any = None):
@@ -99,6 +108,13 @@ class Forwarder:
             self.keys.running[call.app.id] -= 1
             call.counted = False
         row = call.row
+        if call.vendor and row.get("target_model") and row.get("prompt_tokens") is not None:
+            cost = self.prices.cost(call.vendor, row["target_model"], Usage(
+                row.get("prompt_tokens") or 0, row.get("completion_tokens") or 0, row.get("cached_tokens") or 0,
+                row.get("cache_write_tokens") or 0, row.get("cache_write_1h_tokens") or 0), call.started_at)
+            row["cost_usd"] = cost
+            if cost:
+                self.keys.spending.add(call.app.id, cost)
         row.update(started_at=call.started_at, app_key_id=call.app.id, app_name=call.app.name, endpoint=call.endpoint,
                    api=call.api, stream=bool(row.get("stream")), status=status, error=error, total_ms=call.ms(),
                    client_ip=call.client_ip or None)
@@ -124,17 +140,28 @@ class Forwarder:
         if not isinstance(requested, str) or not requested.strip():
             raise HubError(400, "'model' is required", "invalid_request_error")
         call.row["model_requested"] = requested
-        prefix = requested.split("/", 1)[0].lower()
-        if "/" in requested and prefix in VENDORS:
-            raise HubError(404, f"Vendors' models such as {requested} aren't served yet: the hub runs only the lab's own models",
+        prefix = requested.split("/", 1)[0]
+        vendor = self.registry.vendor_of(requested)
+        if vendor is None and "/" in requested and prefix.lower() in VENDOR_WORDS and prefix not in self.registry.nodes:
+            raise HubError(404, f"The hub has no vendor account called {prefix}: `hub add-vendor` adds one",
                            "invalid_request_error", "model_not_found")
         if not self.registry.known(requested):
-            raise HubError(404, f"No node has a model called {requested}. GET /v1/models lists them", "invalid_request_error",
+            where = f"The {prefix} account has" if vendor else "No node has"
+            raise HubError(404, f"{where} no model called {requested}. GET /v1/models lists them", "invalid_request_error",
                            "model_not_found")
         public = self.registry.public_of(requested)
-        call.row["model"] = model = f"{LOCAL}/{public}"
-        if not call.app.allows(requested, model, public):
-            raise HubError(403, f"This key may not use {model}", "permission_error", "model_not_allowed")
+        call.row["model"] = model = self.registry.name_of(requested)
+        if not call.app.allows(requested, model, public, vendor=vendor is not None):
+            why = " (a key reaches vendors only when its models name them, such as claude/*)" if vendor and not call.app.models else ""
+            raise HubError(403, f"This key may not use {model}{why}", "permission_error", "model_not_allowed")
+        if vendor is not None:
+            call.vendor = vendor.vendor
+            if call.app.capped:
+                if self.prices.find(vendor.vendor, model.split("/", 1)[1]) is None:
+                    raise HubError(403, f"No price is known for {model}, so this key's spending cap can't be kept. "
+                                   "`hub set-price` adds one", "permission_error", "no_price")
+                if over := self.keys.spending.over(call.app):
+                    raise HubError(429, over, "insufficient_quota", "spending_cap")
         why = self.keys.over_limit(call.app)
         if why:
             raise HubError(429, why, "rate_limit_error", "rate_limit_exceeded", {"Retry-After": "5"})
@@ -160,8 +187,8 @@ class Forwarder:
             finally:
                 queue_ms += round((time.perf_counter() - waited) * 1000)
                 call.row["queue_ms"] = queue_ms
-            call.row.update(target_kind="node", target=target.node, target_model=target.node_model)
             node = self.registry.nodes.get(target.node)
+            call.row.update(target_kind="vendor" if call.vendor else "node", target=target.node, target_model=target.node_model)
             payload = {**call.body, "model": target.node_model}
             if stream:  # the hub needs the usage at the end; the app gets it only if it asked
                 payload["stream_options"] = {**(call.body.get("stream_options") or {}), "include_usage": True}
@@ -170,8 +197,9 @@ class Forwarder:
             try:
                 if node is None:
                     raise httpx.ConnectError("the node was removed")
+                headers = {**node.headers(), **({APP_HEADER: call.app.id} if call.vendor else {})}
                 request = self.client.build_request("POST", node.url + PATHS[call.endpoint], json=payload,
-                                                    headers=node.headers(), timeout=NODE_TIMEOUT)
+                                                    headers=headers, timeout=NODE_TIMEOUT)
                 response = await self.client.send(request, stream=True)
             except httpx.HTTPError as e:
                 self.queue.release(target)
@@ -179,7 +207,8 @@ class Forwarder:
                 avoid.add(target.node)
                 if attempt < TRIES and others():
                     continue
-                raise HubError(503, f"Node {target.node} didn't answer: {e or type(e).__name__}", "server_error",
+                raise HubError(503, f"{'Vendor account' if call.vendor else 'Node'} {target.node} didn't answer: "
+                               f"{e or type(e).__name__}", "server_error",
                                "node_unreachable") from None
             except BaseException:
                 self.queue.release(target)
@@ -212,7 +241,8 @@ class Forwarder:
         call.row["first_token_ms"] = None
         kept = reply if call.endpoint != "embedding" else {"vectors": len((reply or {}).get("data") or [])} if isinstance(reply, dict) else None
         self._finish(call, response.status_code, _error_text(reply) if response.status_code != 200 else None, kept)
-        return Answer(response.status_code, reply, node=target.node)
+        passed = {k: v for k, v in response.headers.items() if k.lower() == "retry-after"}
+        return Answer(response.status_code, reply, node=target.node, headers=passed)
 
     def _relay(self, call: Call, response: httpx.Response, target: Target, wants_usage: bool) -> "Relay":
         return Relay(self, call, response, target, wants_usage)

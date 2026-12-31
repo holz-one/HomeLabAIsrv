@@ -63,7 +63,7 @@ group); it never goes into the database.
 The keys are encrypted in PostgreSQL (`pgp_sym_encrypt`), because the `cryptography` package has no `riscv64` wheel.
 
 A key is shown once, when it is made. App keys get limits: which models or vendors, priority (interactive or batch),
-requests per minute, requests at once, and (phase 5, with prices) a spending cap per day or month.
+requests per minute, requests at once, and a spending cap on vendors per day or month.
 
 ## Database (hub)
 
@@ -94,9 +94,10 @@ requests per minute, requests at once, and (phase 5, with prices) a spending cap
 2. ~~This repo: settings, keys, `install.sh --role`, a node and a hub that answer `/health`~~: done
 3. ~~Node: move `ai_backends/` from DuckLakeHouse (rv2, rkllm, huggingface) and add Ollama; `/v1/*`; slots in
    `/node/status`. Install on the NPU, RISC-V and CPU nodes~~: done
-4. **Hub: PostgreSQL schema, app keys, node registry, proxying with streaming, queue for interactive requests, usage
-   records, Ollama's `/api/*`** ← now. The code is done ([the hub](hub.md)); next, installing it on the hub's machine
-5. Vendors: Anthropic and Gemini adapters, the price table
+4. ~~Hub: PostgreSQL schema, app keys, node registry, proxying with streaming, queue for interactive requests, usage
+   records, Ollama's `/api/*`; the embedding guard and node priorities~~: done, installed on the hub's machine
+5. **Vendors: Anthropic, Gemini, DeepSeek and Kimi adapters, the price table, spending caps** ← now. The code is done
+   ([vendors](vendors.md)); next, installing it and adding the accounts
 6. Batch API
 7. Hub console: keys, nodes, vendors, usage and costs
 8. Move DuckLakeHouse and the apps (Open WebUI, …) to the hub's `/v1`, then remove DuckLakeHouse's AI code

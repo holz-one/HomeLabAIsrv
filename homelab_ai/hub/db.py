@@ -4,6 +4,8 @@ The hub's PostgreSQL database: its schema, and what the hub and its commands kee
   app_keys        one row per app key: a hash of the key, and its limits
   nodes           the nodes the hub sends work to, with their keys encrypted (pgcrypto, with the hub's master key)
   models          the models each node last said it has
+  vendor_accounts the vendors' accounts (Anthropic, Gemini), with their API keys encrypted like the nodes' keys
+  prices          what vendors' models cost, per million tokens, from a date on
   requests        one row per call, for usage and cost; partitioned by month
   request_bodies  prompts and replies, only for app keys whose keep_bodies is "full"
 
@@ -102,7 +104,51 @@ MIGRATIONS = [
         PRIMARY KEY (started_at, request_id)
     ) PARTITION BY RANGE (started_at);
     """,
+    """
+    CREATE TABLE vendor_accounts (
+        name        text PRIMARY KEY,                  -- what apps put before the model: claude/claude-opus-5-6
+        kind        text NOT NULL CHECK (kind IN ('anthropic', 'gemini')),
+        base_url    text,                              -- NULL: the vendor's own address
+        key_hint    text NOT NULL,                     -- the key's last 4 characters, to tell keys apart
+        key_enc     bytea NOT NULL,                    -- pgp_sym_encrypt(key, master key)
+        max_parallel integer NOT NULL DEFAULT 4 CHECK (max_parallel > 0),
+        enabled     boolean NOT NULL DEFAULT true,
+        added_at    timestamptz NOT NULL DEFAULT now()
+    );
+
+    CREATE TABLE prices (                              -- USD per million tokens
+        kind        text NOT NULL,                     -- anthropic, gemini
+        model       text NOT NULL,                     -- the vendor's model id
+        valid_from  date NOT NULL,
+        input       numeric(12, 6) NOT NULL,
+        output      numeric(12, 6) NOT NULL,
+        cache_read  numeric(12, 6),                    -- NULL: as input
+        cache_write_5m numeric(12, 6),
+        cache_write_1h numeric(12, 6),
+        long_from   integer,                           -- past this many prompt tokens, the long_ prices apply
+        long_input  numeric(12, 6),
+        long_output numeric(12, 6),
+        long_cache_read numeric(12, 6),
+        long_cache_write_5m numeric(12, 6),
+        long_cache_write_1h numeric(12, 6),
+        source      text,
+        PRIMARY KEY (kind, model, valid_from)
+    );
+
+    ALTER TABLE app_keys ADD COLUMN usd_per_day numeric(12, 4) CHECK (usd_per_day > 0),
+                         ADD COLUMN usd_per_month numeric(12, 4) CHECK (usd_per_month > 0);
+    ALTER TABLE requests ADD COLUMN cache_write_tokens integer, ADD COLUMN cache_write_1h_tokens integer;
+    """,
+    """
+    ALTER TABLE vendor_accounts DROP CONSTRAINT vendor_accounts_kind_check,
+        ADD CONSTRAINT vendor_accounts_kind_check CHECK (kind IN ('anthropic', 'gemini', 'deepseek', 'kimi'));
+    ALTER TABLE prices ADD COLUMN peak_hours text,           -- such as 1-5 01:00-04:00 06:00-10:00 (ISO weekdays, UTC)
+                       ADD COLUMN peak_factor numeric(6, 3); -- the prices are times this at peak hours
+    """,
 ]
+PRICE_COLUMNS = ("kind", "model", "valid_from", "input", "output", "cache_read", "cache_write_5m", "cache_write_1h",
+                 "long_from", "long_input", "long_output", "long_cache_read", "long_cache_write_5m", "long_cache_write_1h",
+                 "peak_hours", "peak_factor", "source")
 
 
 def migrate(conn: psycopg.Connection):
@@ -117,6 +163,7 @@ def migrate(conn: psycopg.Connection):
         for step in MIGRATIONS[done:]:
             conn.execute(step)
         conn.execute("UPDATE schema_version SET version = %s", (len(MIGRATIONS),))
+        seed_prices(conn)
 
 
 def connect(dsn: str) -> psycopg.Connection:
@@ -161,7 +208,8 @@ def partition_sql(table: str, moment: datetime) -> str:
 
 # -- App keys ---------------------------------------------------------------------
 def new_app_key(conn, name: str, models: list[str] = (), priority: str = "interactive", rpm: int | None = None,
-                max_parallel: int | None = None, keep_bodies: str = "none") -> tuple[str, dict[str, Any]]:
+                max_parallel: int | None = None, keep_bodies: str = "none", usd_per_day: float | None = None,
+                usd_per_month: float | None = None) -> tuple[str, dict[str, Any]]:
     """Makes an app key. Returns the key, which is shown once, and its row."""
     if not name.strip():
         raise ValueError("An app key needs a name, such as the app's")
@@ -171,9 +219,10 @@ def new_app_key(conn, name: str, models: list[str] = (), priority: str = "intera
         raise ValueError(f"keep_bodies must be one of {', '.join(KEEP_BODIES)}")
     key, record = keys.new_key("app")
     row = conn.execute(
-        "INSERT INTO app_keys (id, name, hash, models, priority, rpm, max_parallel, keep_bodies) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING *",
-        (record["id"], name.strip(), record["hash"], list(models), priority, rpm, max_parallel, keep_bodies)).fetchone()
+        "INSERT INTO app_keys (id, name, hash, models, priority, rpm, max_parallel, keep_bodies, usd_per_day, usd_per_month) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *",
+        (record["id"], name.strip(), record["hash"], list(models), priority, rpm, max_parallel, keep_bodies,
+         usd_per_day, usd_per_month)).fetchone()
     return key, row
 
 
@@ -188,8 +237,12 @@ def revoke_app_key(conn, key_id: str) -> bool:
 
 
 # -- Nodes ------------------------------------------------------------------------
+RESERVED = {"local"}
+
+
 def put_node(conn, master: str, name: str, url: str, key: str, priority: int = 100) -> dict[str, Any]:
     """Adds a node, or replaces its address and key."""
+    _name_free(conn, name, "nodes")
     key_id = keys.key_id(key)
     if not key_id or not key.startswith(keys.PREFIXES["node"] + "_"):
         raise ValueError("That is not a node key: they look like hln_1a2b3c4d_...")
@@ -218,3 +271,83 @@ def nodes(conn, master: str | None = None) -> list[dict[str, Any]]:
         return conn.execute("SELECT name, url, key_id, priority, enabled, added_at FROM nodes ORDER BY priority, name").fetchall()
     return conn.execute("SELECT name, url, key_id, priority, enabled, added_at, pgp_sym_decrypt(key_enc, %s) AS key "
                         "FROM nodes ORDER BY priority, name", (master,)).fetchall()
+
+
+def _name_free(conn, name: str, table: str):
+    """Nodes and vendor accounts share one set of names: apps put them before the model."""
+    if not name or not all(c.isalnum() or c in "-_" for c in name) or name.lower() in RESERVED:
+        raise ValueError(f"{name!r} can't be a name here: use letters, digits, - and _, and not 'local'")
+    other = "vendor_accounts" if table == "nodes" else "nodes"
+    if conn.execute(f"SELECT 1 FROM {other} WHERE name = %s", (name,)).fetchone():
+        raise ValueError(f"There is a {'vendor account' if other == 'vendor_accounts' else 'node'} called {name} already")
+
+
+# -- Vendor accounts ------------------------------------------------------------------
+def put_vendor(conn, master: str, name: str, kind: str, key: str, max_parallel: int = 4,
+               base_url: str | None = None) -> dict[str, Any]:
+    """Adds a vendor account, or gives it a new key."""
+    from .vendors import KINDS
+    if kind not in KINDS:
+        raise ValueError(f"kind must be one of {', '.join(KINDS)}")
+    if len(key.strip()) < 8:
+        raise ValueError("That doesn't look like an API key")
+    if base_url and not base_url.startswith(("http://", "https://")):
+        raise ValueError("The base URL must start with http:// or https://")
+    _name_free(conn, name, "vendor_accounts")
+    key = key.strip()
+    return conn.execute(
+        "INSERT INTO vendor_accounts (name, kind, base_url, key_hint, key_enc, max_parallel) "
+        "VALUES (%s, %s, %s, %s, pgp_sym_encrypt(%s, %s), %s) "
+        "ON CONFLICT (name) DO UPDATE SET kind = EXCLUDED.kind, base_url = EXCLUDED.base_url, key_hint = EXCLUDED.key_hint, "
+        "key_enc = EXCLUDED.key_enc, max_parallel = EXCLUDED.max_parallel, enabled = true "
+        "RETURNING name, kind, base_url, key_hint, max_parallel, enabled, added_at",
+        (name, kind, base_url.rstrip("/") if base_url else None, key[-4:], key, master, max_parallel)).fetchone()
+
+
+def set_vendor(conn, name: str, enabled: bool | None = None, max_parallel: int | None = None) -> bool:
+    return conn.execute("UPDATE vendor_accounts SET enabled = coalesce(%s, enabled), max_parallel = coalesce(%s, max_parallel) "
+                        "WHERE name = %s", (enabled, max_parallel, name)).rowcount == 1
+
+
+def remove_vendor(conn, name: str) -> bool:
+    return conn.execute("DELETE FROM vendor_accounts WHERE name = %s", (name,)).rowcount == 1
+
+
+def vendors(conn, master: str | None = None) -> list[dict[str, Any]]:
+    """The vendor accounts; with the master key, each with its key decrypted."""
+    columns = "name, kind, base_url, key_hint, max_parallel, enabled, added_at"
+    if master is None:
+        return conn.execute(f"SELECT {columns} FROM vendor_accounts ORDER BY name").fetchall()
+    return conn.execute(f"SELECT {columns}, pgp_sym_decrypt(key_enc, %s) AS key FROM vendor_accounts ORDER BY name",
+                        (master,)).fetchall()
+
+
+# -- Prices ---------------------------------------------------------------------------------
+def seed_prices(conn):
+    """The prices this version knows; a row that is there already is left as it is."""
+    from .prices import SEED
+    insert = (f"INSERT INTO prices ({', '.join(PRICE_COLUMNS)}) VALUES ({', '.join(['%s'] * len(PRICE_COLUMNS))}) "
+              "ON CONFLICT DO NOTHING")
+    with conn.cursor() as cur:
+        cur.executemany(insert, [[row.get(c) for c in PRICE_COLUMNS] for row in SEED])
+
+
+def prices(conn) -> list[dict[str, Any]]:
+    return conn.execute("SELECT * FROM prices ORDER BY kind, model, valid_from").fetchall()
+
+
+def set_price(conn, row: dict[str, Any]) -> dict[str, Any]:
+    names = [c for c in PRICE_COLUMNS if c in row]
+    updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in names if c not in ("kind", "model", "valid_from"))
+    return conn.execute(f"INSERT INTO prices ({', '.join(names)}) VALUES ({', '.join(['%s'] * len(names))}) "
+                        f"ON CONFLICT (kind, model, valid_from) DO UPDATE SET {updates} RETURNING *",
+                        [row[c] for c in names]).fetchone()
+
+
+def spending(conn) -> list[dict[str, Any]]:
+    """What each app key spent this UTC day and month."""
+    return conn.execute(
+        "SELECT app_key_id, coalesce(sum(cost_usd) FILTER (WHERE started_at >= date_trunc('day', now() AT TIME ZONE 'UTC') "
+        "AT TIME ZONE 'UTC'), 0) AS day, coalesce(sum(cost_usd), 0) AS month FROM requests "
+        "WHERE started_at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AND cost_usd IS NOT NULL "
+        "GROUP BY app_key_id").fetchall()

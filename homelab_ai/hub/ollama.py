@@ -263,7 +263,8 @@ def routes(forwarder: Forwarder, registry: Registry, client_ip: Callable[[Reques
 
     async def tags(request, _body):
         app = request.scope["state"]["app_key"]
-        return JSONResponse({"models": [_entry(m) for m in registry.models() if app.allows(m["id"], m["id"].split("/", 1)[1])]})
+        return JSONResponse({"models": [_entry(m) for m in registry.models()
+                                        if app.allows(m["id"], m["id"].split("/", 1)[1], vendor=bool(m.get("vendor")))]})
 
     async def ps(request, _body):
         loaded = {model for _, model in registry.loaded()}
@@ -272,8 +273,8 @@ def routes(forwarder: Forwarder, registry: Registry, client_ip: Callable[[Reques
         return JSONResponse({"models": [{**e, "size_vram": e["size"], "expires_at": _now()} for e in entries]})
 
     async def show(request, body):
-        public = registry.public_of(body["model"])
-        entry = next((m for m in registry.models() if m["id"] == f"{LOCAL}/{public}"), None)
+        name = registry.name_of(body["model"])
+        entry = next((m for m in registry.models() if m["id"] == name), None)
         if entry is None:
             raise HubError(404, f"model '{body['model']}' not found", "invalid_request_error")
         details = _entry(entry)["details"]

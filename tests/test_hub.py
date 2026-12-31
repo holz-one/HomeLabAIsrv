@@ -210,7 +210,7 @@ def test_refusals(lab):
         def chat(name):
             return c.post("/v1/chat/completions", headers=auth(key), json={"model": name, "messages": [{"role": "user", "content": "x"}]})
         assert chat("no-such-model").status_code == 404
-        assert "Vendors" in chat("claude/claude-sonnet-5-6").json()["error"]["message"]
+        assert "no vendor account called claude" in chat("claude/claude-sonnet-5-6").json()["error"]["message"]
         assert chat("qwen3-1.7b").status_code == 403
         assert c.post("/v1/chat/completions", headers=auth(key), content=b"not json").status_code == 400
         assert c.post("/v1/chat/completions", headers=auth(key), json={"messages": []}).status_code == 400

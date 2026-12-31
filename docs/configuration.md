@@ -60,4 +60,4 @@ Relative paths are relative to the repo folder.
 | `queue_timeout_seconds` | `120` | A request that waits longer than this for a free node gets `429` |
 | `max_waiting` | `100` | Requests that may wait at once; more get `429` at once |
 
-See [the hub](hub.md). Settings for vendors come in phase 5 ([plan](PLAN.md)).
+See [the hub](hub.md). Vendor accounts and prices are in the database, not here: see [vendors](vendors.md).

@@ -20,7 +20,8 @@ logger = logging.getLogger("homelab_ai.hub")
 
 COLUMNS = ("started_at", "app_key_id", "app_name", "endpoint", "api", "model_requested", "model", "target_kind", "target",
            "target_model", "stream", "status", "error", "finish_reason", "prompt_tokens", "completion_tokens", "cached_tokens",
-           "reasoning_tokens", "queue_ms", "first_token_ms", "total_ms", "attempts", "client_ip")
+           "reasoning_tokens", "cache_write_tokens", "cache_write_1h_tokens", "cost_usd", "queue_ms", "first_token_ms",
+           "total_ms", "attempts", "client_ip")
 DEFAULTS = {"api": "openai", "stream": False, "attempts": 1}
 INSERT = (f"INSERT INTO requests ({', '.join(COLUMNS)}) VALUES ({', '.join(['%s'] * len(COLUMNS))}) RETURNING id")
 
