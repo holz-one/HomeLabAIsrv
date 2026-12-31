@@ -25,6 +25,8 @@ python -m homelab_ai <command>
   hub set-price KIND MODEL --input USD --output USD [--cache-read USD] [--cache-write USD] [--cache-write-1h USD]
                 [--from DATE] [--peak-hours '1-5 01:00-04:00' --peak-factor 2]
   hub usage [--days N]                       requests, tokens and cost per app and model
+  hub batches [--limit N]                    every app's batches: status, requests done and failed
+  hub cancel-batch ID                        stop a batch: what is on its way finishes, the rest isn't sent
   hub check-embeddings MODEL --texts FILE    whether the nodes with an embedding model make the same vectors
   app new NAME [--model PATTERN ...] [--rpm N] [--parallel N] [--batch] [--keep-bodies none|full]
               [--usd-per-day N] [--usd-per-month N]
@@ -264,6 +266,25 @@ def hub_command(args) -> int:
                   f"{float(row['output']):g} out per million tokens. The hub uses it within seconds.")
         elif args.action == "check-embeddings":
             return _check_embeddings(cfg, conn, db, args)
+        elif args.action in ("batches", "cancel-batch"):
+            from .hub.batches import Store
+            store = Store(lambda work: work(conn), lambda: cfg["hub"]["batch_keep_days"])
+            if args.action == "cancel-batch":
+                row = store.cancel(None, args.id)
+                if row is None:
+                    print(f"There is no batch {args.id}", file=sys.stderr)
+                    return 1
+                print(f"Batch {args.id}: {row['status']}." + (" What is on its way finishes; the output files come then."
+                                                              if row["status"] == "cancelling" else ""))
+                return 0
+            names = {r["id"]: r["name"] for r in db.app_keys(conn, include_revoked=True)}
+            rows = store.batches(None, args.limit)[:args.limit]
+            if not rows:
+                print("No batches yet. Apps make them with POST /v1/batches (docs/batches.md).")
+            for r in rows:
+                print(f"{r['id']}  {names.get(r['app_key_id'], r['app_key_id'])[:16]:<16} {r['status']:<11} "
+                      f"{r['completed']}/{r['total']} done, {r['failed']} failed  {r['endpoint']:<20} "
+                      f"made {r['created_at']:%Y-%m-%d %H:%M}")
         elif args.action == "usage":
             rows = conn.execute(
                 "SELECT coalesce(app_name, '-') AS app, coalesce(model, model_requested, '-') AS model, count(*) AS requests, "
@@ -484,6 +505,10 @@ def main(argv=None) -> int:
     q.add_argument("--peak-factor", type=float, help="the prices are times this at peak hours")
     q = hub.add_parser("usage")
     q.add_argument("--days", type=int, default=7)
+    q = hub.add_parser("batches")
+    q.add_argument("--limit", type=int, default=50)
+    q = hub.add_parser("cancel-batch")
+    q.add_argument("id")
     p = sub.add_parser("app")
     p.add_argument("action", choices=("new", "list", "revoke"))
     p.add_argument("name", nargs="?", default="", help="new: the app's name. revoke: the key's id")

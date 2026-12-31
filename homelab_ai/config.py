@@ -6,6 +6,7 @@ What the file leaves out comes from DEFAULTS. Relative paths are relative to the
 import copy
 import ipaddress
 import os
+import re
 import socket
 from pathlib import Path
 from typing import Any
@@ -53,6 +54,10 @@ DEFAULTS: dict[str, Any] = {
         "node_check_seconds": 10,         # how often the hub asks each node how it is and what models it has
         "queue_timeout_seconds": 120,     # a request that waits longer for a free node gets 429
         "max_waiting": 100,               # requests that may wait at once; more get 429 at once
+        "batch_parallel": 8,              # batch requests on their way at once, across all batches
+        "batch_window": "",               # when batches run, such as 22:00-07:00 (the hub's time); empty = any time
+        "batch_keep_days": 30,            # days a batch's output files are kept
+        "max_file_mb": 100,               # the largest file an app may upload (for batches)
     },
 }
 
@@ -90,6 +95,18 @@ def _check_cidrs(section: str, name: str, values: Any):
             raise ConfigError(f"{section}.{name}: {v!r} is not a network such as 192.168.1.0/24") from None
 
 
+def parse_window(text: Any) -> tuple[int, int] | None:
+    """'22:00-07:00' -> (1320, 420): minutes after midnight; None if it isn't one."""
+    m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*", str(text))
+    if not m:
+        return None
+    h1, m1, h2, m2 = map(int, m.groups())
+    if h1 > 24 or h2 > 24 or m1 > 59 or m2 > 59:
+        return None
+    start, end = h1 * 60 + m1, h2 * 60 + m2
+    return (start, end) if start != end else None
+
+
 def validate(cfg: dict[str, Any]) -> dict[str, Any]:
     if cfg.get("role") not in ROLES:
         raise ConfigError(f"role must be one of {', '.join(ROLES)}, not {cfg.get('role')!r}")
@@ -104,9 +121,11 @@ def validate(cfg: dict[str, Any]) -> dict[str, Any]:
         if type(ai.get(name)) is not int or ai[name] < 1:
             raise ConfigError(f"node.ai.{name} must be a whole number above 0")
     hub = cfg["hub"]
-    for name in ("node_check_seconds", "queue_timeout_seconds", "max_waiting"):
+    for name in ("node_check_seconds", "queue_timeout_seconds", "max_waiting", "batch_parallel", "batch_keep_days", "max_file_mb"):
         if type(hub.get(name)) is not int or hub[name] < 1:
             raise ConfigError(f"hub.{name} must be a whole number above 0")
+    if hub.get("batch_window") and not parse_window(hub["batch_window"]):
+        raise ConfigError(f"hub.batch_window must be empty or hours such as 22:00-07:00, not {hub['batch_window']!r}")
     if not isinstance(hub.get("database"), str) or not hub["database"].strip():
         raise ConfigError("hub.database must be a PostgreSQL address such as postgresql:///homelab_ai")
     if not isinstance(ai.get("backends"), (str, list)):

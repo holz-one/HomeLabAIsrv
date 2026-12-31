@@ -25,6 +25,9 @@ def test_example_file_is_valid():
     ("hub: {allowed_cidrs: ['192.168.1.0/33']}", "allowed_cidrs"),
     ("node: {trusted_proxies: 'everyone'}", "trusted_proxies"),
     ("- a list", "mapping"),
+    ("hub: {batch_window: '10pm-7am'}", "batch_window"),
+    ("hub: {batch_window: '07:00-07:00'}", "batch_window"),
+    ("hub: {batch_parallel: 0}", "batch_parallel"),
 ])
 def test_bad_settings_are_named(tmp_path, text, problem):
     path = tmp_path / "config.yaml"

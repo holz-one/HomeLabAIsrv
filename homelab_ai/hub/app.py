@@ -6,7 +6,8 @@ The hub's web service: the one AI address for the lab's apps. Every address but 
   /v1/chat/completions, /v1/completions, /v1/embeddings
                           OpenAI's API; each request goes to a node that has the model (forward.py)
   /api/*                  Ollama's API, for apps written for Ollama (ollama.py)
-  /hub/status             the nodes, their models and slots, the queue, and the embedding guard's checks
+  /v1/files, /v1/batches  OpenAI's Batch API: files of requests, run when nodes have time (batches.py)
+  /hub/status             the nodes, their models and slots, the queue, the batches, and the embedding guard's checks
 """
 
 import asyncio
@@ -25,7 +26,7 @@ from starlette.routing import Route
 
 from .. import VERSION, config
 from ..security import Guard
-from . import db, ollama
+from . import batches, db, ollama
 from .auth import AppKeys
 from .forward import Forwarder, HubError
 from .prices import Prices
@@ -110,6 +111,9 @@ def create_app(cfg: dict[str, Any] | None = None, get_cfg: Callable[[], dict[str
     registry = Registry(client, load_nodes, queue.dispatch, lambda node, models: database.run(lambda c: _save_models(c, node, models)))
     usage = UsageWriter(hub_cfg()["database"])
     forwarder = Forwarder(client, registry, queue, app_keys, usage, lambda: hub_cfg()["queue_timeout_seconds"], prices)
+    batch_db = Database(hub_cfg()["database"])  # a connection of its own: uploads and output files can be large
+    store = batches.Store(batch_db.run, lambda: hub_cfg()["batch_keep_days"])
+    runner = batches.Runner(store, forwarder, hub_cfg)
     ready = asyncio.Event()
 
     def client_ip(request: Request) -> str | None:
@@ -141,6 +145,7 @@ def create_app(cfg: dict[str, Any] | None = None, get_cfg: Callable[[], dict[str
         await registry.refresh()
         ready.set()
         checker = asyncio.create_task(registry.run(hub_cfg()["node_check_seconds"]))
+        batch_runner = asyncio.create_task(runner.run())
         try:
             while True:
                 await asyncio.sleep(KEYS_EVERY)
@@ -150,6 +155,7 @@ def create_app(cfg: dict[str, Any] | None = None, get_cfg: Callable[[], dict[str
                     logger.error(f"Can't read the app keys: {e}")
         finally:
             checker.cancel()
+            batch_runner.cancel()
 
     # -- Addresses ---------------------------------------------------------------
     async def health(request: Request):
@@ -160,7 +166,7 @@ def create_app(cfg: dict[str, Any] | None = None, get_cfg: Callable[[], dict[str
 
     async def status(request: Request):
         return JSONResponse({"nodes": [n.public() for n in sorted(registry.nodes.values(), key=lambda n: (n.priority, n.name))],
-                             "queue": queue.stats(), "embedding_guard": registry.embedding_report(),
+                             "queue": queue.stats(), "batches": runner.stats(), "embedding_guard": registry.embedding_report(),
                              "database": database.error or "ok", "usage_records_written": usage.written})
 
     async def models(request: Request):
@@ -222,6 +228,7 @@ def create_app(cfg: dict[str, Any] | None = None, get_cfg: Callable[[], dict[str
             await client.aclose()
             await asyncio.to_thread(usage.stop)
             database.close()
+            batch_db.close()
 
     app = Starlette(routes=[
         Route("/health", health),
@@ -230,11 +237,13 @@ def create_app(cfg: dict[str, Any] | None = None, get_cfg: Callable[[], dict[str
         Route("/v1/chat/completions", chat_completions, methods=["POST"]),
         Route("/v1/completions", completions, methods=["POST"]),
         Route("/v1/embeddings", embeddings, methods=["POST"]),
+        *batches.routes(store, runner, hub_cfg),
         *ollama.routes(forwarder, registry, client_ip),
     ], lifespan=lifespan)
     guarded = Guard(app, hub_cfg, app_keys.accepts)
     # for tests and commands
     guarded.hub = type("Hub", (), {"registry": registry, "queue": queue, "keys": app_keys, "usage": usage, "ready": ready,
                                    "database": database, "forwarder": forwarder, "prices": prices, "vendors": vendor_way,
-                                   "refresh_keys": staticmethod(refresh_keys)})
+                                   "refresh_keys": staticmethod(refresh_keys),
+                                   "batches": store, "runner": runner})
     return guarded

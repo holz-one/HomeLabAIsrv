@@ -39,7 +39,9 @@ Apps don't call nodes: only the hub has a node's key. Apps use the hub's address
 | `GET /health` | no | `{"status": "ok", "role": "hub", "version": "0.1.0", "public_url": "...", "database": "ok", "nodes_up": 3, "nodes": 3, "waiting": 0}`; `status` is `degraded` while the database is away |
 | `GET /v1/models` | app | The models of the nodes that are up, as `local/<name>`, with `nodes`, `capabilities`, `context_length` and, when nodes share an embedding model, `embedding_check`; only those the key may use |
 | `POST /v1/chat/completions`, `/v1/completions`, `/v1/embeddings` | app | As on a node; the hub picks the node. `model` in the reply is the public name. The header `X-Served-By` names the node |
-| `GET /hub/status` | app | Each node (up or not, its models and slots), the queue, the [embedding guard](hub.md#the-embedding-guard)'s checks, and the database |
+| `POST /v1/files` (multipart: `purpose=batch`, `file`); `GET /v1/files`, `/v1/files/{id}`, `/v1/files/{id}/content`; `DELETE /v1/files/{id}` | app | The key's own files, for [batches](batches.md), as OpenAI's Files API |
+| `POST /v1/batches`; `GET /v1/batches`, `/v1/batches/{id}`; `POST /v1/batches/{id}/cancel` | app | The key's own [batches](batches.md), as OpenAI's Batch API |
+| `GET /hub/status` | app | Each node (up or not, its models and slots), the queue, the batch runner, the [embedding guard](hub.md#the-embedding-guard)'s checks, and the database |
 | `POST /api/chat`, `/api/generate`, `/api/embed`, `/api/embeddings`, `/api/show`; `GET /api/tags`, `/api/ps`, `/api/version` | app | Ollama's API, for apps written for Ollama. Streams NDJSON as Ollama does |
 
 Model names, the queue and usage records: see [the hub](hub.md).
@@ -65,4 +67,4 @@ OpenAI's libraries work with `base_url="https://ai.example.com/v1"` and the app 
 
 ## Coming
 
-`/v1/files` and `/v1/batches` in phase 6. See the [plan](PLAN.md).
+A console for keys, nodes, vendors and usage in phase 7. See the [plan](PLAN.md).

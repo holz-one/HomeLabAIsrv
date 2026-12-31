@@ -59,5 +59,9 @@ Relative paths are relative to the repo folder.
 | `node_check_seconds` | `10` | How often the hub asks each node how it is and which models it has |
 | `queue_timeout_seconds` | `120` | A request that waits longer than this for a free node gets `429` |
 | `max_waiting` | `100` | Requests that may wait at once; more get `429` at once |
+| `batch_parallel` | `8` | Batch requests on their way at once, across all batches ([batches](batches.md)) |
+| `batch_window` | empty | When batches run, such as `22:00-07:00` in the hub machine's time; empty = any time |
+| `batch_keep_days` | `30` | Days a batch's output and error files are kept |
+| `max_file_mb` | `100` | The largest file an app may upload to `/v1/files` |
 
 See [the hub](hub.md). Vendor accounts and prices are in the database, not here: see [vendors](vendors.md).
