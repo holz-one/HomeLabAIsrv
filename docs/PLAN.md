@@ -54,22 +54,28 @@ The same repo is installed in `/srv/HomeLabAIsrv` on every machine; `install.sh 
 
 | Key | Looks like | Made by | Used by | Kept as |
 |---|---|---|---|---|
-| Node key | `hln_<id>_<secret>` | the node: `python -m homelab_ai node init` | the hub, to call that node | node: SHA-256 hash in `state/node_key.json`. Hub: encrypted |
-| App key | `hla_<id>_<secret>` | the hub's console | each app | hub: hash only |
-| Vendor keys | the vendor's | you, in the hub's console | the hub | hub: encrypted, master key in the hub's `.env` |
+| Node key | `hln_<id>_<secret>` | the node: `python -m homelab_ai node init` | the hub, to call that node | node: SHA-256 hash in `state/node_key.json`. Hub: encrypted with pgcrypto |
+| App key | `hla_<id>_<secret>` | the hub: `app new` now, its console in phase 7 | each app | hub: hash only |
+| Vendor keys | the vendor's | you, in the hub's console | the hub | hub: encrypted, like the nodes' keys |
+
+The hub's master key is a file outside the repo, `/etc/homelab-ai/hub_master.key` (root, readable by the service's
+group); it never goes into the database.
+The keys are encrypted in PostgreSQL (`pgp_sym_encrypt`), because the `cryptography` package has no `riscv64` wheel.
 
 A key is shown once, when it is made. App keys get limits: which models or vendors, priority (interactive or batch),
-requests per minute, and a spending cap per day or month.
+requests per minute, requests at once, and (phase 5, with prices) a spending cap per day or month.
 
 ## Database (hub)
 
 - `app_keys`, `nodes`, `vendor_accounts`: who, and their limits
 - `models`: each model in each place, with capabilities (chat, embeddings, vision, tools), context length, and a public name
 - `prices`: per model and per million tokens (input, output, cache read, cache write), dated so old costs stay right
-- `jobs`: the queue, interactive and batch: status, priority, target, attempts, times
+- `jobs`: batch jobs (phase 6): status, priority, target, attempts, times. Interactive requests wait in the hub's
+  memory instead, with the app's connection: one hub process holds them, and each one's wait is kept in `requests`
 - `requests`: one row per call: key, model, node or vendor, tokens (input, output, cached, reasoning), cost, queue wait,
   time to first token, total time, finish reason, error. Partitioned by month.
-- `request_bodies`: prompts and replies, only as far as the key's setting allows (none, metadata or full)
+- `request_bodies`: prompts and replies, only for keys whose `keep_bodies` is `full`; the default, `none`, keeps only the
+  counts and times in `requests`
 
 ## Queue and routing
 
@@ -85,10 +91,10 @@ requests per minute, and a spending cap per day or month.
 
 1. ~~Rename DuckLakeHouse's `aisrv` services to `ducklakehouse`~~: done, DuckLakeHouse PR #26
 2. ~~This repo: settings, keys, `install.sh --role`, a node and a hub that answer `/health`~~: done
-3. **Node: move `ai_backends/` from DuckLakeHouse (rv2, rkllm, huggingface) and add Ollama; `/v1/*`; slots in `/node/status`.
-   Install on the NPU and RISC-V nodes, then the CPU node** ← now. The code is done; Ollama's own `/api/*` moves to the hub
-   in phase 4
-4. Hub: PostgreSQL schema, app keys, node registry, proxying with streaming, queue for interactive requests, usage records
+3. ~~Node: move `ai_backends/` from DuckLakeHouse (rv2, rkllm, huggingface) and add Ollama; `/v1/*`; slots in
+   `/node/status`. Install on the NPU, RISC-V and CPU nodes~~: done
+4. **Hub: PostgreSQL schema, app keys, node registry, proxying with streaming, queue for interactive requests, usage
+   records, Ollama's `/api/*`** ← now. The code is done ([the hub](hub.md)); next, installing it on the hub's machine
 5. Vendors: Anthropic and Gemini adapters, the price table
 6. Batch API
 7. Hub console: keys, nodes, vendors, usage and costs
@@ -101,5 +107,5 @@ manages) come with phases 3 and 4.
 
 ## Open questions
 
-- How much do usage records keep: only counts and cost, or prompts and replies too, and set per app key?
+- ~~How much do usage records keep?~~ Set per app key: counts and times only (the default), or prompts and replies too
 - Does DuckLakeHouse keep a thin `/v1` proxy to the hub for a while, or do all apps move at once?

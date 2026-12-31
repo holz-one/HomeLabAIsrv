@@ -30,19 +30,39 @@ curl -H "Authorization: Bearer hln_..." http://192.168.1.12:8801/v1/embeddings \
      -d '{"model": "nomic-embed-text", "input": ["first text", "second text"]}'
 ```
 
-Apps don't call nodes: only the hub has a node's key. Apps use the hub's address with their own key (phase 4).
-
-```bash
-```
+Apps don't call nodes: only the hub has a node's key. Apps use the hub's address with their own key.
 
 ## Hub (port 8800)
 
 | Address | Key | Answer |
 |---|---|---|
-| `GET /health` | no | `{"status": "ok", "role": "hub", "version": "0.1.0", "public_url": "https://ai.example.com"}` |
+| `GET /health` | no | `{"status": "ok", "role": "hub", "version": "0.1.0", "public_url": "...", "database": "ok", "nodes_up": 3, "nodes": 3, "waiting": 0}`; `status` is `degraded` while the database is away |
+| `GET /v1/models` | app | The models of the nodes that are up, as `local/<name>`, with `nodes`, `capabilities` and `context_length`; only those the key may use |
+| `POST /v1/chat/completions`, `/v1/completions`, `/v1/embeddings` | app | As on a node; the hub picks the node. `model` in the reply is the public name. The header `X-Served-By` names the node |
+| `GET /hub/status` | app | Each node (up or not, its models and slots), the queue, and the database |
+| `POST /api/chat`, `/api/generate`, `/api/embed`, `/api/embeddings`, `/api/show`; `GET /api/tags`, `/api/ps`, `/api/version` | app | Ollama's API, for apps written for Ollama. Streams NDJSON as Ollama does |
 
-Every other address gets `401` until app keys arrive in phase 4.
+Model names, the queue and usage records: see [the hub](hub.md).
+
+| Status | When |
+|---|---|
+| `401` | no app key, or one that is revoked |
+| `403` | the key may not use that model (`model_not_allowed`), or the address isn't allowed |
+| `404` | no node has the model (`model_not_found`) |
+| `429` | over the key's limits, or every node with the model stayed busy for `queue_timeout_seconds` (with `Retry-After`) |
+| `503` | no node that has the model is up (`no_node`), or it couldn't be reached |
+
+```bash
+curl -H "Authorization: Bearer hla_..." https://ai.example.com/v1/models
+curl -H "Authorization: Bearer hla_..." https://ai.example.com/v1/embeddings \
+     -d '{"model": "local/nomic-embed-text", "input": "a text"}'
+curl -H "Authorization: Bearer hla_..." https://ai.example.com/api/chat \
+     -d '{"model": "qwen3:1.7b", "messages": [{"role": "user", "content": "Hello"}]}'
+```
+
+OpenAI's libraries work with `base_url="https://ai.example.com/v1"` and the app key as `api_key`; Ollama's with
+`host="https://ai.example.com"` and the key in an `Authorization` header.
 
 ## Coming
 
-`/v1/*` on the hub, sending each request to a node or a vendor (phase 4); Ollama's `/api/*` on the hub; `/v1/files` and `/v1/batches` (phase 6). See the [plan](PLAN.md).
+Vendors' models (`claude/...`, `gemini/...`) in phase 5; `/v1/files` and `/v1/batches` in phase 6. See the [plan](PLAN.md).

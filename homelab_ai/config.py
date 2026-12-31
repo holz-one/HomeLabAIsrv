@@ -47,6 +47,12 @@ DEFAULTS: dict[str, Any] = {
         "public_url": "https://ai.example.com",
         "allowed_cidrs": LOCAL_CIDRS,
         "trusted_proxies": LOCAL_CIDRS,
+        "database": "postgresql:///homelab_ai",    # PostgreSQL, over this machine's socket as the service's user
+        "master_key_file": "/etc/homelab-ai/hub_master.key",  # encrypts the nodes' keys in the database; outside the repo
+        "ca_file": "",                    # CA certificate for nodes at https:// addresses; empty = the system's
+        "node_check_seconds": 10,         # how often the hub asks each node how it is and what models it has
+        "queue_timeout_seconds": 120,     # a request that waits longer for a free node gets 429
+        "max_waiting": 100,               # requests that may wait at once; more get 429 at once
     },
 }
 
@@ -97,6 +103,12 @@ def validate(cfg: dict[str, Any]) -> dict[str, Any]:
     for name in ("default_context_length", "default_max_tokens", "max_queue", "ollama_parallel"):
         if type(ai.get(name)) is not int or ai[name] < 1:
             raise ConfigError(f"node.ai.{name} must be a whole number above 0")
+    hub = cfg["hub"]
+    for name in ("node_check_seconds", "queue_timeout_seconds", "max_waiting"):
+        if type(hub.get(name)) is not int or hub[name] < 1:
+            raise ConfigError(f"hub.{name} must be a whole number above 0")
+    if not isinstance(hub.get("database"), str) or not hub["database"].strip():
+        raise ConfigError("hub.database must be a PostgreSQL address such as postgresql:///homelab_ai")
     if not isinstance(ai.get("backends"), (str, list)):
         raise ConfigError("node.ai.backends must be auto or a list such as [rv2, ollama]")
     if not cfg["node"]["name"]:

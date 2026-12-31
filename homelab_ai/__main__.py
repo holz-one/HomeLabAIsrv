@@ -8,13 +8,28 @@ python -m homelab_ai <command>
   node init                                  make this node's key if it has none, and show it once
   node new-key                               replace this node's key; the old one stops working at once
   node show                                  which key this node has, without the key itself
+
+  hub init [--make-key]                      bring the hub's database tables up to date (install.sh runs it);
+                                             --make-key: also make the master key if there is none
+  hub add-node NAME URL [--priority N]       add a node, or give it a new address or key; the key is asked for
+  hub nodes                                  the nodes, and whether each answers
+  hub set-node NAME [--enable|--disable] [--priority N]
+  hub remove-node NAME
+  hub usage [--days N]                       requests and tokens per app and model
+  hub check-embeddings MODEL --texts FILE    whether the nodes with an embedding model make the same vectors
+  app new NAME [--model PATTERN ...] [--rpm N] [--parallel N] [--batch] [--keep-bodies none|full]
+                                             make an app key, and show it once
+  app list                                   the app keys, without the keys themselves
+  app revoke ID                              the key stops working within seconds
 """
 
 import argparse
 import ipaddress
+import json
 import re
 import sys
 import time
+from pathlib import Path
 
 import yaml
 
@@ -100,6 +115,191 @@ def node_command(action: str) -> int:
     return 0
 
 
+# -- The hub ------------------------------------------------------------------------
+def _hub_db(cfg):
+    from .hub import db
+    return db, db.connect(cfg["hub"]["database"])
+
+
+def _master(cfg, create=False):
+    from .hub import db
+    return db.master_key(config.resolve(cfg["hub"]["master_key_file"]), create=create)
+
+
+def _read_secret(prompt: str) -> str:
+    if sys.stdin.isatty():
+        import getpass
+        return getpass.getpass(prompt).strip()
+    return sys.stdin.readline().strip()
+
+
+def _check_node(url: str, key: str, cfg) -> str:
+    import httpx
+    ca = cfg["hub"].get("ca_file") or ""
+    try:
+        r = httpx.get(f"{url.rstrip('/')}/node/status", headers={"Authorization": f"Bearer {key}"}, timeout=10,
+                      verify=str(config.resolve(ca)) if ca else True)
+    except httpx.HTTPError as e:
+        return f"doesn't answer ({e or type(e).__name__})"
+    if r.status_code == 401:
+        return "refuses this key"
+    if r.status_code != 200:
+        return f"answers {r.status_code}"
+    status = r.json()
+    return f"answers: {status.get('name')}, {len(status.get('backends') or [])} backend(s), {status.get('slots')} slot(s)"
+
+
+def hub_command(args) -> int:
+    cfg = config.load()
+    if args.action == "init":
+        path = config.resolve(cfg["hub"]["master_key_file"])
+        existed = path.exists() and path.stat().st_size > 0
+        if not existed and not args.make_key:
+            print(f"There is no master key in {path}. install.sh makes it (sudo ./install.sh --role hub ...), "
+                  "or run `hub init --make-key` as a user that may write there.", file=sys.stderr)
+            return 1
+        _master(cfg, create=True)
+        db, conn = _hub_db(cfg)
+        with conn:
+            db.migrate(conn)
+        print(f"Master key: {'kept' if existed else 'made'} in {path}. Keep a copy somewhere safe: without it, every node "
+              "has to be added again.")
+        print(f"Database {cfg['hub']['database']}: tables are up to date.")
+        return 0
+    db, conn = _hub_db(cfg)
+    with conn:
+        if args.action == "add-node":
+            if not NAME.match(args.name):
+                raise config.ConfigError(f"A node's name must be a host name such as gpu-node, not {args.name!r}")
+            key = _read_secret(f"Key of node {args.name} (hln_..., from its install or `node new-key`): ")
+            row = db.put_node(conn, _master(cfg), args.name, args.url, key, args.priority)
+            print(f"Node {row['name']} at {row['url']} (key id {row['key_id']}): {_check_node(row['url'], key, cfg)}.")
+            print("The hub picks it up within its next check of the nodes.")
+        elif args.action == "nodes":
+            rows = db.nodes(conn, _master(cfg))
+            if not rows:
+                print("No nodes yet: python -m homelab_ai hub add-node NAME URL")
+            for r in rows:
+                state = _check_node(r["url"], r["key"], cfg) if r["enabled"] else "disabled"
+                print(f"{r['name']:<12} {r['url']:<40} priority {r['priority']:<4} key {r['key_id']}  {state}")
+        elif args.action == "set-node":
+            enabled = True if args.enable else False if args.disable else None
+            if not db.set_node(conn, args.name, enabled, args.priority):
+                print(f"There is no node {args.name}", file=sys.stderr)
+                return 1
+            print(f"Node {args.name} changed.")
+        elif args.action == "remove-node":
+            if not db.remove_node(conn, args.name):
+                print(f"There is no node {args.name}", file=sys.stderr)
+                return 1
+            print(f"Node {args.name} removed.")
+        elif args.action == "check-embeddings":
+            return _check_embeddings(cfg, conn, db, args)
+        elif args.action == "usage":
+            rows = conn.execute(
+                "SELECT coalesce(app_name, '-') AS app, coalesce(model, model_requested, '-') AS model, count(*) AS requests, "
+                "count(*) FILTER (WHERE status <> 200) AS failed, coalesce(sum(prompt_tokens), 0) AS tokens_in, "
+                "coalesce(sum(completion_tokens), 0) AS tokens_out, round(avg(total_ms)) AS avg_ms "
+                "FROM requests WHERE started_at > now() - make_interval(days => %s) GROUP BY 1, 2 ORDER BY 3 DESC",
+                (args.days,)).fetchall()
+            print(f"The last {args.days} day(s):")
+            print(f"{'app':<16} {'model':<28} {'requests':>8} {'failed':>6} {'tokens in':>10} {'tokens out':>10} {'avg ms':>7}")
+            for r in rows:
+                print(f"{r['app'][:16]:<16} {r['model'][:28]:<28} {r['requests']:>8} {r['failed']:>6} {r['tokens_in']:>10} "
+                      f"{r['tokens_out']:>10} {r['avg_ms'] or 0:>7}")
+    return 0
+
+
+def _check_embeddings(cfg, conn, db, args) -> int:
+    import itertools
+
+    import httpx
+
+    from .hub import consistency
+    from .hub.registry import names_of, plain
+    texts, stored = consistency.read_texts(Path(args.texts), args.limit)
+    texts = [args.prefix + t for t in texts]
+    ca = cfg["hub"].get("ca_file") or ""
+    client = httpx.Client(verify=str(config.resolve(ca)) if ca else True)
+    found = {}
+    for node in db.nodes(conn, _master(cfg)):
+        if not node["enabled"]:
+            continue
+        try:
+            r = client.get(f"{node['url']}/v1/models", headers={"Authorization": f"Bearer {node['key']}"}, timeout=10)
+            models = r.json().get("data") or [] if r.status_code == 200 else []
+        except httpx.HTTPError as e:
+            print(f"{node['name']}: doesn't answer ({e})")
+            continue
+        match = next((m for m in models if plain(args.model) in names_of(m)), None)
+        if match:
+            found[node["name"]] = (node, match["id"])
+    if not found:
+        print(f"No node that answers has {args.model}")
+        return 1
+    print(f"{len(texts)} texts, {args.model} on {', '.join(found)}:")
+    vectors = {}
+    for name, (node, node_model) in found.items():
+        try:
+            vectors[name], per_text = consistency.embed_on(client, node, node_model, texts, args.batch)
+        except (httpx.HTTPError, RuntimeError) as e:
+            print(f"  {name}: failed: {e}")
+            continue
+        print(f"  {name}: {node_model}, {len(vectors[name][0])} dimensions, {per_text * 1000:.0f} ms a text")
+    pairs = list(itertools.combinations(vectors, 2))
+    if stored:
+        pairs += [(name, "stored") for name in vectors]
+        vectors["stored"] = stored
+    results = {}
+    for a, b in pairs:
+        r = consistency.agreement(vectors[a], vectors[b], args.k)
+        results[f"{a}~{b}"] = r
+        if "cosine_mean" in r:
+            print(f"  {a} ~ {b}: {r['verdict'].upper()}: cosine mean {r['cosine_mean']:.5f}, min {r['cosine_min']:.5f}; "
+                  f"{r['neighbours_shared'] * 100:.1f}% of the {r['k']} nearest neighbours the same "
+                  f"(worst text {r['neighbours_shared_min'] * 100:.0f}%). {r['why']}")
+        else:
+            print(f"  {a} ~ {b}: {r['verdict'].upper()}: {r['why']} {r['dimensions']}")
+    if args.json:
+        Path(args.json).write_text(json.dumps({"model": args.model, "texts": len(texts), "results": results}, indent=1))
+    if len(vectors) < 2:
+        print("Only one set of vectors: nothing to compare")
+        return 1
+    return 0 if all(r["verdict"] != "different" for r in results.values()) else 3
+
+
+def app_command(args) -> int:
+    cfg = config.load()
+    db, conn = _hub_db(cfg)
+    with conn:
+        if args.action == "new":
+            if not args.name:
+                raise config.ConfigError("Give the app key a name: python -m homelab_ai app new NAME")
+            key, row = db.new_app_key(conn, args.name, args.model, "batch" if args.batch else "interactive", args.rpm,
+                                      args.parallel, args.keep_bodies)
+            print(f"App key for {row['name']}. It is shown only now:\n\n  {key}\n")
+            print(f"Key id {row['id']}. Apps send it as: Authorization: Bearer <key>. It works within seconds.")
+        elif args.action == "list":
+            rows = db.app_keys(conn, include_revoked=True)
+            if not rows:
+                print("No app keys yet: python -m homelab_ai app new NAME")
+            for r in rows:
+                limits = [f"models {','.join(r['models'])}" if r["models"] else "every model", r["priority"]]
+                limits += [f"{r['rpm']}/min"] if r["rpm"] else []
+                limits += [f"{r['max_parallel']} at once"] if r["max_parallel"] else []
+                limits += ["keeps prompts"] if r["keep_bodies"] == "full" else []
+                state = f"revoked {r['revoked_at']:%Y-%m-%d}" if r["revoked_at"] else f"made {r['created_at']:%Y-%m-%d}"
+                print(f"{r['id']}  {r['name']:<20} {state:<18} {'; '.join(limits)}")
+        elif args.action == "revoke":
+            if not args.name:
+                raise config.ConfigError("Which key? python -m homelab_ai app revoke ID (app list shows the ids)")
+            if not db.revoke_app_key(conn, args.name):
+                print(f"There is no app key {args.name} that works", file=sys.stderr)
+                return 1
+            print(f"App key {args.name} revoked: it stops working within seconds.")
+    return 0
+
+
 def serve(role: str) -> int:
     import uvicorn
 
@@ -128,6 +328,42 @@ def main(argv=None) -> int:
     p.add_argument("role", choices=("node", "hub"))
     p = sub.add_parser("node")
     p.add_argument("action", choices=("init", "new-key", "show"))
+    p = sub.add_parser("hub")
+    hub = p.add_subparsers(dest="action", required=True)
+    q = hub.add_parser("init")
+    q.add_argument("--make-key", action="store_true", help="make the master key too, if there is none")
+    q = hub.add_parser("add-node")
+    q.add_argument("name")
+    q.add_argument("url", help="such as http://192.168.1.12:8801 or https://npu-node.ai.example.com")
+    q.add_argument("--priority", type=int, default=100, help="lower is tried first when nodes are equally busy")
+    hub.add_parser("nodes")
+    q = hub.add_parser("set-node")
+    q.add_argument("name")
+    q.add_argument("--enable", action="store_true")
+    q.add_argument("--disable", action="store_true")
+    q.add_argument("--priority", type=int)
+    q = hub.add_parser("remove-node")
+    q.add_argument("name")
+    q = hub.add_parser("check-embeddings", help="whether the nodes that have an embedding model make the same vectors")
+    q.add_argument("model")
+    q.add_argument("--texts", required=True, help=".jsonl of {\"text\": ...} (and maybe \"embedding\": a stored vector), or .txt")
+    q.add_argument("--prefix", default="", help="put in front of every text, as the app does, such as 'search_document: '")
+    q.add_argument("--limit", type=int, help="only the first N texts")
+    q.add_argument("--batch", type=int, default=16)
+    q.add_argument("-k", type=int, default=10, help="nearest neighbours to compare")
+    q.add_argument("--json", help="also write the results to this file")
+    q = hub.add_parser("usage")
+    q.add_argument("--days", type=int, default=7)
+    p = sub.add_parser("app")
+    p.add_argument("action", choices=("new", "list", "revoke"))
+    p.add_argument("name", nargs="?", default="", help="new: the app's name. revoke: the key's id")
+    p.add_argument("--model", action="append", default=[], metavar="PATTERN",
+                   help="models the key may use, such as local/* or local/qwen3-*; repeatable; none = every model")
+    p.add_argument("--rpm", type=int, help="requests per minute")
+    p.add_argument("--parallel", type=int, help="requests at once")
+    p.add_argument("--batch", action="store_true", help="its requests wait behind interactive ones")
+    p.add_argument("--keep-bodies", choices=("none", "full"), default="none",
+                   help="full: also keep its prompts and replies in the database")
     args = parser.parse_args(argv)
 
     try:
@@ -140,9 +376,24 @@ def main(argv=None) -> int:
             return serve(args.role)
         elif args.command == "node":
             return node_command(args.action)
+        elif args.command == "hub":
+            return hub_command(args)
+        elif args.command == "app":
+            return app_command(args)
     except config.ConfigError as e:
         print(f"Error in the settings: {e}", file=sys.stderr)
         return 2
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 2
+    except OSError as e:
+        print(f"Error: {e}. On the hub, `python -m homelab_ai hub init` makes the master key.", file=sys.stderr)
+        return 2
+    except Exception as e:
+        if type(e).__module__.startswith("psycopg"):
+            print(f"The hub's database: {str(e).strip()}", file=sys.stderr)
+            return 2
+        raise
     return 0
 
 
