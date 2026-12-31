@@ -28,9 +28,11 @@ from ..security import Guard
 from . import db, ollama
 from .auth import AppKeys
 from .forward import Forwarder, HubError
+from .prices import Prices
 from .queue import Queue
 from .registry import Registry, public_name
 from .usage import UsageWriter
+from .vendors import Account, Router, VendorTransport, url_of
 
 logger = logging.getLogger("homelab_ai.hub")
 
@@ -78,8 +80,9 @@ def _save_models(conn, node: str, models: list[dict[str, Any]]):
 
 
 def create_app(cfg: dict[str, Any] | None = None, get_cfg: Callable[[], dict[str, Any]] | None = None,
-               transport: httpx.AsyncBaseTransport | None = None) -> Any:
-    """transport: how to reach the nodes, for tests; else the network."""
+               transport: httpx.AsyncBaseTransport | None = None,
+               vendor_transport: httpx.AsyncBaseTransport | None = None) -> Any:
+    """transport: how to reach the nodes, and vendor_transport the vendors, for tests; else the network."""
     state = {"cfg": cfg or config.load()}
     current = get_cfg or (lambda: state["cfg"])
     hub_cfg = lambda: current()["hub"]
@@ -87,18 +90,26 @@ def create_app(cfg: dict[str, Any] | None = None, get_cfg: Callable[[], dict[str
     master: dict[str, str | None] = {"key": None}
     app_keys = AppKeys()
     ca = hub_cfg().get("ca_file") or ""
-    client = httpx.AsyncClient(transport=transport, verify=str(config.resolve(ca)) if ca else True,
-                               limits=httpx.Limits(max_connections=200, max_keepalive_connections=20))
+    limits = httpx.Limits(max_connections=200, max_keepalive_connections=20)
+    nodes_way = transport or httpx.AsyncHTTPTransport(verify=str(config.resolve(ca)) if ca else True, limits=limits)
+    vendor_way = VendorTransport(vendor_transport)  # vendors are checked against the public CAs, not the lab's
+    client = httpx.AsyncClient(transport=Router(nodes_way, vendor_way), limits=limits)
+    prices = Prices()
     queue = Queue(hub_cfg()["max_waiting"])
 
     def load_nodes():
         if master["key"] is None:
             master["key"] = db.master_key(config.resolve(hub_cfg()["master_key_file"]))
-        return database.run(lambda conn: db.nodes(conn, master["key"]))
+        def both(conn):
+            return db.nodes(conn, master["key"]), db.vendors(conn, master["key"])
+        found, accounts = database.run(both)
+        vendor_way.update([Account(a["name"], a["kind"], a["base_url"], a["max_parallel"]) for a in accounts if a["enabled"]])
+        return [*found, *({"name": a["name"], "url": url_of(a["name"]), "key": a["key"], "priority": 0,
+                           "enabled": a["enabled"], "vendor": a["kind"]} for a in accounts)]
 
     registry = Registry(client, load_nodes, queue.dispatch, lambda node, models: database.run(lambda c: _save_models(c, node, models)))
     usage = UsageWriter(hub_cfg()["database"])
-    forwarder = Forwarder(client, registry, queue, app_keys, usage, lambda: hub_cfg()["queue_timeout_seconds"])
+    forwarder = Forwarder(client, registry, queue, app_keys, usage, lambda: hub_cfg()["queue_timeout_seconds"], prices)
     ready = asyncio.Event()
 
     def client_ip(request: Request) -> str | None:
@@ -106,8 +117,16 @@ def create_app(cfg: dict[str, Any] | None = None, get_cfg: Callable[[], dict[str
         return ip if ip and ip[0].isalnum() and ip != "testclient" else None
 
     async def refresh_keys():
-        rows = await asyncio.to_thread(database.run, db.app_keys)
+        """The app keys and the prices; and, once a UTC day, what each key spent."""
+        due = app_keys.spending.due()
+
+        def read(conn):
+            return db.app_keys(conn), db.prices(conn), db.spending(conn) if due else None
+        rows, price_rows, spent = await asyncio.to_thread(database.run, read)
         app_keys.update(rows)
+        prices.update(price_rows)
+        if spent is not None:
+            app_keys.spending.load(spent)
 
     async def start():
         """Brings the schema up to date, then keeps the keys and the nodes current. Waits for the database if it is away."""
@@ -146,7 +165,7 @@ def create_app(cfg: dict[str, Any] | None = None, get_cfg: Callable[[], dict[str
 
     async def models(request: Request):
         app = request.scope["state"]["app_key"]
-        listed = [m for m in registry.models() if app.allows(m["id"], m["id"].split("/", 1)[1])]
+        listed = [m for m in registry.models() if app.allows(m["id"], m["id"].split("/", 1)[1], vendor=bool(m.get("vendor")))]
         return JSONResponse({"object": "list", "data": listed})
 
     async def forward(request: Request, endpoint: str):
@@ -161,7 +180,7 @@ def create_app(cfg: dict[str, Any] | None = None, get_cfg: Callable[[], dict[str
             answer = await forwarder.open(request.scope["state"]["app_key"], endpoint, body, client_ip(request))
         except HubError as e:
             return JSONResponse(e.body(), e.status, headers=e.headers)
-        headers = {"X-Served-By": answer.node or ""}
+        headers = {"X-Served-By": answer.node or "", **answer.headers}
         if answer.stream is None:
             if isinstance(answer.body, (dict, list)):
                 return JSONResponse(answer.body, answer.status, headers=headers)
@@ -216,6 +235,6 @@ def create_app(cfg: dict[str, Any] | None = None, get_cfg: Callable[[], dict[str
     guarded = Guard(app, hub_cfg, app_keys.accepts)
     # for tests and commands
     guarded.hub = type("Hub", (), {"registry": registry, "queue": queue, "keys": app_keys, "usage": usage, "ready": ready,
-                                   "database": database, "forwarder": forwarder,
+                                   "database": database, "forwarder": forwarder, "prices": prices, "vendors": vendor_way,
                                    "refresh_keys": staticmethod(refresh_keys)})
     return guarded

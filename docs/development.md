@@ -11,12 +11,15 @@ homelab_ai/
   system.py       memory, CPUs, load, uptime
   node/app.py     a node's web service
   hub/app.py      the hub's web service
-  hub/db.py       its PostgreSQL schema, app keys and nodes
+  hub/db.py       its PostgreSQL schema, app keys, nodes, vendor accounts, prices
   hub/registry.py the nodes: health, models, model names
   hub/queue.py    slots and the queue
   hub/forward.py  sending a request to a node, streaming it back, recording it
   hub/usage.py    writing usage records in a thread of their own
   hub/ollama.py   Ollama's API on the hub
+  hub/guard.py    the embedding guard
+  hub/prices.py   vendors' prices, and what a request cost
+  hub/vendors/    Anthropic and Gemini, as nodes inside the hub
 tests/            pytest; tests/hubkit.py has fake nodes and a throwaway PostgreSQL
 install.sh        installs a role as systemd services
 ```

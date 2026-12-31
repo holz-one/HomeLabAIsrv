@@ -15,10 +15,20 @@ python -m homelab_ai <command>
   hub nodes                                  the nodes, and whether each answers
   hub set-node NAME [--enable|--disable] [--priority N]
   hub remove-node NAME
-  hub usage [--days N]                       requests and tokens per app and model
+  hub add-vendor NAME --kind anthropic|gemini [--parallel N] [--base-url URL]
+                                             add a vendor account (apps then ask for NAME/<model>); the key is asked for
+  hub vendors                                the vendor accounts, and whether each answers
+  hub set-vendor NAME [--enable|--disable] [--parallel N]
+  hub remove-vendor NAME
+  hub prices [--kind anthropic|gemini] [--model TEXT]
+                                             what vendors' models cost, per million tokens
+  hub set-price KIND MODEL --input USD --output USD [--cache-read USD] [--cache-write USD] [--cache-write-1h USD] [--from DATE]
+  hub usage [--days N]                       requests, tokens and cost per app and model
   hub check-embeddings MODEL --texts FILE    whether the nodes with an embedding model make the same vectors
   app new NAME [--model PATTERN ...] [--rpm N] [--parallel N] [--batch] [--keep-bodies none|full]
-                                             make an app key, and show it once
+              [--usd-per-day N] [--usd-per-month N]
+                                             make an app key, and show it once. Vendors' models only when
+                                             a pattern names them, such as --model 'claude/*' 
   app list                                   the app keys, without the keys themselves
   app revoke ID                              the key stops working within seconds
 """
@@ -193,21 +203,88 @@ def hub_command(args) -> int:
                 print(f"There is no node {args.name}", file=sys.stderr)
                 return 1
             print(f"Node {args.name} removed.")
+        elif args.action == "add-vendor":
+            if not NAME.match(args.name):
+                raise config.ConfigError(f"A vendor account's name must be like claude or gemini-work, not {args.name!r}")
+            key = _read_secret(f"API key of the {args.kind} account {args.name}: ")
+            print(f"{args.kind}: {_check_vendor(args.kind, key, args.base_url)}.")
+            row = db.put_vendor(conn, _master(cfg), args.name, args.kind, key, args.parallel, args.base_url)
+            print(f"Vendor account {row['name']} ({row['kind']}, key ...{row['key_hint']}, {row['max_parallel']} at once). "
+                  f"Apps ask for {row['name']}/<model>; only keys whose --model names it may use it.")
+        elif args.action == "vendors":
+            rows = db.vendors(conn, _master(cfg))
+            if not rows:
+                print("No vendor accounts yet: python -m homelab_ai hub add-vendor claude --kind anthropic")
+            for r in rows:
+                state = _check_vendor(r["kind"], r["key"], r["base_url"]) if r["enabled"] else "disabled"
+                print(f"{r['name']:<12} {r['kind']:<10} key ...{r['key_hint']}  {r['max_parallel']} at once  {state}")
+        elif args.action == "set-vendor":
+            enabled = True if args.enable else False if args.disable else None
+            if not db.set_vendor(conn, args.name, enabled, args.parallel):
+                print(f"There is no vendor account {args.name}", file=sys.stderr)
+                return 1
+            print(f"Vendor account {args.name} changed.")
+        elif args.action == "remove-vendor":
+            if not db.remove_vendor(conn, args.name):
+                print(f"There is no vendor account {args.name}", file=sys.stderr)
+                return 1
+            print(f"Vendor account {args.name} removed.")
+        elif args.action == "prices":
+            rows = [r for r in db.prices(conn) if (not args.kind or r["kind"] == args.kind)
+                    and (not args.model or args.model.lower() in r["model"].lower())]
+            print(f"USD per million tokens. {'kind':<10} {'model':<26} {'from':<10} {'input':>8} {'output':>8} "
+                  f"{'cached':>8} {'write 5m':>8} {'write 1h':>8}")
+            for r in rows:
+                cells = [f"{float(r[c]):>8g}" if r[c] is not None else f"{'-':>8}"
+                         for c in ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")]
+                long = f"  over {r['long_from']:,} prompt tokens: {float(r['long_input']):g} / {float(r['long_output']):g}" \
+                    if r["long_from"] else ""
+                print(f"{'':<27}{r['kind']:<10} {r['model']:<26} {r['valid_from']!s:<10} {' '.join(cells)}{long}")
+        elif args.action == "set-price":
+            row = db.set_price(conn, {"kind": args.kind, "model": args.model, "valid_from": args.valid_from,
+                                      "input": args.input, "output": args.output, "cache_read": args.cache_read,
+                                      "cache_write_5m": args.cache_write, "cache_write_1h": args.cache_write_1h,
+                                      "source": "hub set-price"})
+            print(f"{row['kind']} {row['model']} from {row['valid_from']}: {float(row['input']):g} in, "
+                  f"{float(row['output']):g} out per million tokens. The hub uses it within seconds.")
         elif args.action == "check-embeddings":
             return _check_embeddings(cfg, conn, db, args)
         elif args.action == "usage":
             rows = conn.execute(
                 "SELECT coalesce(app_name, '-') AS app, coalesce(model, model_requested, '-') AS model, count(*) AS requests, "
                 "count(*) FILTER (WHERE status <> 200) AS failed, coalesce(sum(prompt_tokens), 0) AS tokens_in, "
-                "coalesce(sum(completion_tokens), 0) AS tokens_out, round(avg(total_ms)) AS avg_ms "
+                "coalesce(sum(completion_tokens), 0) AS tokens_out, round(avg(total_ms)) AS avg_ms, sum(cost_usd) AS cost "
                 "FROM requests WHERE started_at > now() - make_interval(days => %s) GROUP BY 1, 2 ORDER BY 3 DESC",
                 (args.days,)).fetchall()
             print(f"The last {args.days} day(s):")
-            print(f"{'app':<16} {'model':<28} {'requests':>8} {'failed':>6} {'tokens in':>10} {'tokens out':>10} {'avg ms':>7}")
+            print(f"{'app':<16} {'model':<28} {'requests':>8} {'failed':>6} {'tokens in':>10} {'tokens out':>10} {'avg ms':>7}"
+                  f" {'USD':>9}")
             for r in rows:
+                cost = f"{float(r['cost']):>9.4f}" if r["cost"] is not None else f"{'-':>9}"
                 print(f"{r['app'][:16]:<16} {r['model'][:28]:<28} {r['requests']:>8} {r['failed']:>6} {r['tokens_in']:>10} "
-                      f"{r['tokens_out']:>10} {r['avg_ms'] or 0:>7}")
+                      f"{r['tokens_out']:>10} {r['avg_ms'] or 0:>7} {cost}")
     return 0
+
+
+def _check_vendor(kind: str, key: str, base_url: str | None) -> str:
+    """Whether a vendor takes the key: its models list costs nothing."""
+    import asyncio
+
+    import httpx
+
+    from .hub import vendors
+
+    async def ask():
+        adapter = vendors.VendorTransport().adapters[kind]
+        async with httpx.AsyncClient(timeout=20) as client:
+            return await adapter.models(client, vendors.Account("check", kind, base_url), key)
+    try:
+        found = asyncio.run(ask())
+    except vendors.VendorError as e:
+        return f"refused ({e})"
+    except httpx.HTTPError as e:
+        return f"can't be reached ({e or type(e).__name__})"
+    return f"answers, {len(found)} models"
 
 
 def _check_embeddings(cfg, conn, db, args) -> int:
@@ -276,7 +353,7 @@ def app_command(args) -> int:
             if not args.name:
                 raise config.ConfigError("Give the app key a name: python -m homelab_ai app new NAME")
             key, row = db.new_app_key(conn, args.name, args.model, "batch" if args.batch else "interactive", args.rpm,
-                                      args.parallel, args.keep_bodies)
+                                      args.parallel, args.keep_bodies, args.usd_per_day, args.usd_per_month)
             print(f"App key for {row['name']}. It is shown only now:\n\n  {key}\n")
             print(f"Key id {row['id']}. Apps send it as: Authorization: Bearer <key>. It works within seconds.")
         elif args.action == "list":
@@ -284,7 +361,9 @@ def app_command(args) -> int:
             if not rows:
                 print("No app keys yet: python -m homelab_ai app new NAME")
             for r in rows:
-                limits = [f"models {','.join(r['models'])}" if r["models"] else "every model", r["priority"]]
+                limits = [f"models {','.join(r['models'])}" if r["models"] else "every local model", r["priority"]]
+                limits += [f"${r['usd_per_day']}/day"] if r.get("usd_per_day") else []
+                limits += [f"${r['usd_per_month']}/month"] if r.get("usd_per_month") else []
                 limits += [f"{r['rpm']}/min"] if r["rpm"] else []
                 limits += [f"{r['max_parallel']} at once"] if r["max_parallel"] else []
                 limits += ["keeps prompts"] if r["keep_bodies"] == "full" else []
@@ -352,13 +431,41 @@ def main(argv=None) -> int:
     q.add_argument("--batch", type=int, default=16)
     q.add_argument("-k", type=int, default=10, help="nearest neighbours to compare")
     q.add_argument("--json", help="also write the results to this file")
+    q = hub.add_parser("add-vendor")
+    q.add_argument("name", help="what apps put before the model: claude, gemini, ...")
+    q.add_argument("--kind", choices=("anthropic", "gemini"), required=True)
+    q.add_argument("--parallel", type=int, default=4, help="requests at once to this account")
+    q.add_argument("--base-url", help="another address for the vendor's API; usually not needed")
+    hub.add_parser("vendors")
+    q = hub.add_parser("set-vendor")
+    q.add_argument("name")
+    q.add_argument("--enable", action="store_true")
+    q.add_argument("--disable", action="store_true")
+    q.add_argument("--parallel", type=int)
+    q = hub.add_parser("remove-vendor")
+    q.add_argument("name")
+    q = hub.add_parser("prices")
+    q.add_argument("--kind", choices=("anthropic", "gemini"))
+    q.add_argument("--model")
+    q = hub.add_parser("set-price", help="USD per million tokens, from a date on (today, if not given)")
+    q.add_argument("kind", choices=("anthropic", "gemini"))
+    q.add_argument("model")
+    q.add_argument("--input", type=float, required=True)
+    q.add_argument("--output", type=float, required=True)
+    q.add_argument("--cache-read", type=float)
+    q.add_argument("--cache-write", type=float, help="5-minute cache writes")
+    q.add_argument("--cache-write-1h", type=float)
+    q.add_argument("--from", dest="valid_from", default=time.strftime("%Y-%m-%d", time.gmtime()))
     q = hub.add_parser("usage")
     q.add_argument("--days", type=int, default=7)
     p = sub.add_parser("app")
     p.add_argument("action", choices=("new", "list", "revoke"))
     p.add_argument("name", nargs="?", default="", help="new: the app's name. revoke: the key's id")
     p.add_argument("--model", action="append", default=[], metavar="PATTERN",
-                   help="models the key may use, such as local/* or local/qwen3-*; repeatable; none = every model")
+                   help="models the key may use, such as local/*, local/qwen3-* or claude/*; repeatable; "
+                        "none = every local model (vendors' only when named)")
+    p.add_argument("--usd-per-day", type=float, help="what it may spend on vendors in a UTC day")
+    p.add_argument("--usd-per-month", type=float, help="what it may spend on vendors in a UTC month")
     p.add_argument("--rpm", type=int, help="requests per minute")
     p.add_argument("--parallel", type=int, help="requests at once")
     p.add_argument("--batch", action="store_true", help="its requests wait behind interactive ones")

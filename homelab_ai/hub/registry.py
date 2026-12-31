@@ -8,6 +8,8 @@ Model names. Apps ask for:
   local/<name>    the model on any node that has it (what /v1/models lists)
   <name>          the same, for apps that only know a model's own name, such as nomic-embed-text or qwen3:1.7b
   <node>/<name>   the model on that node only
+  <vendor>/<id>   a vendor's model, such as claude/claude-opus-5-6: vendor accounts (vendors/) are nodes that are
+                  only ever used when a request names them
 A model's <name> is its first alias on the node, or the last part of its id, without Ollama's ":latest".
 
 When several nodes offer an embedding model under one name, the embedding guard (guard.py) checks that they make the
@@ -72,6 +74,7 @@ class Node:
     checked_at: float = 0.0
     status: dict[str, Any] = field(default_factory=dict)
     models: list[dict[str, Any]] = field(default_factory=list)
+    vendor: str | None = None  # anthropic, gemini: a vendor account, not a node
 
     def headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.key}"}
@@ -83,7 +86,7 @@ class Node:
         return 1
 
     def public(self) -> dict[str, Any]:
-        return {"name": self.name, "url": self.url, "priority": self.priority, "enabled": self.enabled, "up": self.up,
+        return {"name": self.name, "url": self.url, "vendor": self.vendor, "priority": self.priority, "enabled": self.enabled, "up": self.up,
                 "error": self.error, "checked_at": self.checked_at, "models": [m["id"] for m in self.models],
                 "slots": {b["name"]: b.get("slots") for b in self.status.get("backends") or [] if b.get("available")}}
 
@@ -114,8 +117,8 @@ class Registry:
             fresh = {}
             for row in rows:
                 node = self.nodes.get(row["name"])
-                if node is None or (node.url, node.key) != (row["url"].rstrip("/"), row["key"]):
-                    node = Node(row["name"], row["url"].rstrip("/"), row["key"])
+                if node is None or (node.url, node.key, node.vendor) != (row["url"].rstrip("/"), row["key"], row.get("vendor")):
+                    node = Node(row["name"], row["url"].rstrip("/"), row["key"], vendor=row.get("vendor"))
                 node.priority, node.enabled = row["priority"], row["enabled"]
                 fresh[node.name] = node
             self.nodes = fresh
@@ -130,15 +133,19 @@ class Registry:
                 self.client.get(f"{node.url}/v1/models", headers=node.headers(), timeout=10))
             for r in (status, models):
                 if r.status_code != 200:
-                    raise RuntimeError(f"{r.request.url.path} answered {r.status_code}")
+                    try:
+                        said = (r.json().get("error") or {}).get("message")
+                    except (ValueError, AttributeError):
+                        said = None
+                    raise RuntimeError(f"{r.request.url.path} answered {r.status_code}" + (f": {said}" if said else ""))
             node.status, node.models = status.json(), models.json().get("data") or []
             node.up, node.error = True, None
         except (httpx.HTTPError, RuntimeError, ValueError) as e:
             if node.up or node.error != str(e):
-                logger.warning(f"Node {node.name} is down: {e or type(e).__name__}")
+                logger.warning(f"{'Vendor account' if node.vendor else 'Node'} {node.name} is down: {e or type(e).__name__}")
             node.up, node.error = False, str(e) or type(e).__name__
         node.checked_at = time.time()
-        if node.up and self.save_models:
+        if node.up and self.save_models and not node.vendor:  # the models table is the nodes'; vendors list hundreds
             ids = sorted(m["id"] for m in node.models)
             if self._seen_models.get(node.name) != ids:
                 try:
@@ -167,7 +174,7 @@ class Registry:
         """Embedding models that more than one node offers under one public name."""
         by_name: dict[str, list[tuple[Node, dict[str, Any]]]] = {}
         for node in self.nodes.values():
-            for m in node.models:
+            for m in node.models if not node.vendor else []:
                 by_name.setdefault(public_name(m), []).append((node, m))
         return {name: members for name, found in by_name.items() if len(members := self._embedders(found)) > 1}
 
@@ -251,8 +258,8 @@ class Registry:
         wanted = {name, name.replace(":", "-")}
         found = []
         for node in self.nodes.values():
-            if pinned and node.name != pinned:
-                continue
+            if (pinned and node.name != pinned) or (node.vendor and not pinned):
+                continue  # a vendor only when the request names it
             for m in node.models:
                 if wanted & names_of(m):
                     found.append((node, m))
@@ -266,6 +273,19 @@ class Registry:
     def public_of(self, requested: str) -> str | None:
         found = self._matches(requested)
         return public_name(found[0][1]) if found else None
+
+    def name_of(self, requested: str) -> str | None:
+        """The name the model is listed and recorded by: local/<name>, or <vendor>/<id> for a vendor's."""
+        found = self._matches(requested)
+        if not found:
+            return None
+        node, m = found[0]
+        return f"{node.name}/{m['id']}" if node.vendor else f"{LOCAL}/{public_name(m)}"
+
+    def vendor_of(self, requested: str) -> Node | None:
+        """The vendor account a request names, if it names one."""
+        node = self.nodes.get(self.split(requested)[0] or "")
+        return node if node is not None and node.vendor else None
 
     def targets(self, requested: str, embedding: bool = False) -> list[Target]:
         """Where the model can run now: nodes that are up and enabled, and whose backend for it is available.
@@ -297,6 +317,14 @@ class Registry:
         merged: dict[str, dict[str, Any]] = {}
         for node in sorted(self.nodes.values(), key=lambda n: (n.priority, n.name)):
             if not (node.enabled and node.up):
+                continue
+            if node.vendor:
+                for m in node.models:
+                    merged[f"{node.name}/{m['id']}"] = {
+                        "id": f"{node.name}/{m['id']}", "object": "model", "created": 0, "owned_by": node.name,
+                        "vendor": node.vendor, "display_name": m.get("display_name"),
+                        "capabilities": m.get("capabilities") or [], "context_length": m.get("context_length"),
+                        "size_mb": None, "nodes": [node.name]}
                 continue
             for m in node.models:
                 name = public_name(m)

@@ -63,9 +63,10 @@ For `https://` addresses signed by your own CA, set `hub.ca_file` to the CA's ce
 ## App keys
 
 ```bash
-.venv/bin/python -m homelab_ai app new notes                              # every model
+.venv/bin/python -m homelab_ai app new notes                              # every local model
 .venv/bin/python -m homelab_ai app new mail --model 'local/nomic-*' --rpm 60
 .venv/bin/python -m homelab_ai app new nightly --batch --parallel 2
+.venv/bin/python -m homelab_ai app new chat --model 'local/*' --model 'claude/*' --usd-per-month 20
 .venv/bin/python -m homelab_ai app list
 .venv/bin/python -m homelab_ai app revoke 1a2b3c4d
 ```
@@ -75,7 +76,8 @@ working, within 5 seconds.
 
 | Option | |
 |---|---|
-| `--model PATTERN` | Models it may use, such as `local/*` or `local/qwen3-*`; repeat for more. None = every model |
+| `--model PATTERN` | Models it may use, such as `local/*`, `local/qwen3-*` or `claude/*`; repeat for more. None = every local model, and no vendor's |
+| `--usd-per-day N`, `--usd-per-month N` | What it may spend on [vendors](vendors.md), by UTC day and month; more get `429` |
 | `--rpm N` | Requests per minute; more get `429` |
 | `--parallel N` | Requests at once; more get `429` |
 | `--batch` | Its requests wait behind interactive ones |
@@ -88,6 +90,7 @@ working, within 5 seconds.
 | `local/qwen3-1.7b` | any node that has it: what `/v1/models` lists |
 | `qwen3-1.7b`, `qwen3:1.7b`, `Qwen3-1.7B` | the same, for apps that only know a model's own name |
 | `npu-node/qwen3-1.7b` | that node only |
+| `claude/claude-opus-5-6` | the vendor account `claude` ([vendors](vendors.md)); a vendor only ever by its name |
 
 A model's name is its first alias on the node (Ollama's name without `:latest`, for Ollama's models), or else the last
 part of its id. Nodes that have a model by the same name share its work, so give the same name only to the same model:
@@ -135,11 +138,12 @@ Every request is a row in `requests`, partitioned by month:
 |---|---|
 | `started_at`, `app_key_id`, `app_name`, `client_ip` | when, and who |
 | `endpoint`, `api` | `chat`, `completion` or `embedding`; `openai` or `ollama` |
-| `model_requested`, `model`, `target`, `target_model` | what was asked for, its public name, the node and the node's own id |
+| `model_requested`, `model`, `target_kind`, `target`, `target_model` | what was asked for, its public name, `node` or `vendor`, which one, and its own id |
 | `status`, `error`, `finish_reason` | `499`: the app left before the reply was done |
-| `prompt_tokens`, `completion_tokens`, `cached_tokens`, `reasoning_tokens` | as the node counted them |
+| `prompt_tokens`, `completion_tokens`, `cached_tokens`, `reasoning_tokens` | as the node or vendor counted them; prompt tokens include cached ones |
+| `cache_write_tokens`, `cache_write_1h_tokens` | prompt tokens a vendor wrote to its cache (5 minutes; 1 hour) |
 | `queue_ms`, `first_token_ms`, `total_ms`, `attempts` | time waiting for a node, to the first word, in all; tries |
-| `cost_usd` | empty until vendors and prices come (phase 5) |
+| `cost_usd` | a vendor's reply, at the prices the hub knows ([vendors](vendors.md#prices)); empty for nodes |
 
 ```bash
 .venv/bin/python -m homelab_ai hub usage --days 30

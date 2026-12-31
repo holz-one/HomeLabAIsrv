@@ -12,14 +12,15 @@ apps ──► ai.example.com (hub) ──┬─► npu-node.ai.example.com     
                                 ├─► gpu-node.ai.example.com     Ollama on a GPU           chat
                                 ├─► cpu-node.ai.example.com     Ollama on the CPU         embeddings
                                 ├─► riscv-node.ai.example.com   ONNX on a RISC-V board    embeddings
-                                └─► Anthropic, Gemini, OpenAI
+                                └─► Anthropic, Gemini
 ```
 
 ## Status
 
-Early: phase 4 of 9 ([plan](docs/PLAN.md)). Nodes run models: chat, completions and embeddings in OpenAI's format, on
+Early: phase 5 of 9 ([plan](docs/PLAN.md)). Nodes run models: chat, completions and embeddings in OpenAI's format, on
 the Rockchip NPU, the RV2's ONNX runtime and Ollama. The hub takes apps' requests with app keys, in OpenAI's API or
-Ollama's, queues them for the nodes, and records each one in PostgreSQL. Vendors come next.
+Ollama's, queues them for the nodes, and records each one in PostgreSQL. It also sends them to Claude and Gemini
+when an app names them, with the cost of each and a spending cap per key ([vendors](docs/vendors.md)).
 
 ## Hardware
 
@@ -62,6 +63,7 @@ curl -H "Authorization: Bearer hla_..." http://127.0.0.1:8800/v1/models
 | [Configuration](docs/configuration.md) | Every setting in `config.yaml` |
 | [Keys and access](docs/keys.md) | Node and app keys, networks, how requests are checked |
 | [The hub](docs/hub.md) | Its database, adding nodes, app keys, model names, the queue, usage records |
+| [Vendors](docs/vendors.md) | Claude and Gemini accounts, prices, spending caps, what is translated |
 | [API](docs/api.md) | The addresses a node and the hub answer |
 | [Development](docs/development.md) | Code layout, tests, CI |
 | [Plan](docs/PLAN.md) | The design, decisions and phases |

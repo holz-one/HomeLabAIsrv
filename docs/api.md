@@ -65,4 +65,4 @@ OpenAI's libraries work with `base_url="https://ai.example.com/v1"` and the app 
 
 ## Coming
 
-Vendors' models (`claude/...`, `gemini/...`) in phase 5; `/v1/files` and `/v1/batches` in phase 6. See the [plan](PLAN.md).
+`/v1/files` and `/v1/batches` in phase 6. See the [plan](PLAN.md).
