@@ -1,5 +1,5 @@
 """
-Vendors (Anthropic, Gemini) as the hub sees them: nodes that live inside the hub.
+Vendors (Anthropic, Gemini, DeepSeek, Kimi) as the hub sees them: nodes that live inside the hub.
 
 The hub reaches a vendor account at http://<account>.vendor.invalid, through VendorTransport. It answers the node API
 (/node/status, /v1/models, /v1/chat/completions, /v1/embeddings) by calling the vendor's own API over the internet,
@@ -23,7 +23,8 @@ import httpx
 logger = logging.getLogger("homelab_ai.hub")
 
 HOST = ".vendor.invalid"
-KINDS = ("anthropic", "gemini")
+KINDS = ("anthropic", "gemini", "deepseek", "kimi")
+APP_HEADER = "x-hub-app"  # the app key's id, from the forwarder: what a vendor's adapter may keep per app
 MODELS_EVERY = 3600       # seconds between asking a vendor for its models
 MODELS_RETRY = 60         # after a failure
 UPSTREAM_TIMEOUT = httpx.Timeout(connect=10, read=600, write=60, pool=10)
@@ -177,8 +178,8 @@ class VendorTransport(httpx.AsyncBaseTransport):
     """Answers the node API for each vendor account, by calling the vendor. upstream: how to reach the vendors."""
 
     def __init__(self, upstream: httpx.AsyncBaseTransport | None = None):
-        from . import anthropic, gemini
-        self.adapters = {"anthropic": anthropic, "gemini": gemini}
+        from . import anthropic, deepseek, gemini, kimi
+        self.adapters = {"anthropic": anthropic, "gemini": gemini, "deepseek": deepseek.adapter, "kimi": kimi.adapter}
         self.accounts: dict[str, Account] = {}
         self.client = httpx.AsyncClient(transport=upstream, timeout=UPSTREAM_TIMEOUT)
         self._models: dict[str, tuple[float, list | VendorError]] = {}
@@ -205,7 +206,7 @@ class VendorTransport(httpx.AsyncBaseTransport):
             if not isinstance(body, dict):
                 raise VendorError(400, "The request must be a JSON object")
             if path == "/v1/chat/completions":
-                return await self._chat(account, key, adapter, body)
+                return await self._chat(account, key, adapter, body, request.headers.get(APP_HEADER, ""))
             if path == "/v1/embeddings":
                 return httpx.Response(200, json=await adapter.embed(self.client, account, key, body))
             if path == "/v1/completions":
@@ -233,8 +234,10 @@ class VendorTransport(httpx.AsyncBaseTransport):
             raise found
         return found
 
-    async def _chat(self, account: Account, key: str, adapter, body: dict[str, Any]) -> httpx.Response:
-        upstream = await adapter.open_chat(self.client, account, key, body)  # raises VendorError for the vendor's refusals
+    async def _chat(self, account: Account, key: str, adapter, body: dict[str, Any], app: str) -> httpx.Response:
+        from .compatible import Profile
+        extra = {"scope": app} if isinstance(adapter, Profile) else {}
+        upstream = await adapter.open_chat(self.client, account, key, body, **extra)  # raises VendorError on refusals
         chunks = adapter.chunks(upstream, body)
         if body.get("stream"):
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_Stream(chunks, upstream.aclose))

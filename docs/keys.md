@@ -14,7 +14,7 @@ WebSocket connections are refused.
 |---|---|---|---|
 | Node key | `hln_<id>_<secret>` | the node | the hub, to call that node |
 | App key | `hla_<id>_<secret>` | the hub: `python -m homelab_ai app new` ([the hub](hub.md#app-keys)) | an app, to call the hub |
-| Vendor key | the vendor's own | you: `hub add-vendor` ([vendors](vendors.md)) | the hub, to call Claude or Gemini |
+| Vendor key | the vendor's own | you: `hub add-vendor` ([vendors](vendors.md)) | the hub, to call Claude, Gemini, DeepSeek or Kimi |
 
 The `<id>` names a key in logs and lists without giving it away. A key is shown once, when it is made. Only a SHA-256
 hash of it is kept: the keys are long and random, so a slow password hash would add nothing.

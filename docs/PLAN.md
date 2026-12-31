@@ -96,7 +96,7 @@ requests per minute, requests at once, and a spending cap on vendors per day or 
    `/node/status`. Install on the NPU, RISC-V and CPU nodes~~: done
 4. ~~Hub: PostgreSQL schema, app keys, node registry, proxying with streaming, queue for interactive requests, usage
    records, Ollama's `/api/*`; the embedding guard and node priorities~~: done, installed on the hub's machine
-5. **Vendors: Anthropic and Gemini adapters, the price table, spending caps** ← now. The code is done
+5. **Vendors: Anthropic, Gemini, DeepSeek and Kimi adapters, the price table, spending caps** ← now. The code is done
    ([vendors](vendors.md)); next, installing it and adding the accounts
 6. Batch API
 7. Hub console: keys, nodes, vendors, usage and costs

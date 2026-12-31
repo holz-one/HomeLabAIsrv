@@ -1,6 +1,7 @@
 # Vendors
 
-The hub can send requests to Anthropic (Claude) and Google (Gemini) as well as to the lab's own nodes. Apps keep
+The hub can send requests to Anthropic (Claude), Google (Gemini), DeepSeek and Moonshot (Kimi) as well as to the
+lab's own nodes. Apps keep
 speaking OpenAI's API to the hub; the hub calls each vendor through its own API, and records the tokens and the cost.
 
 A request goes to a vendor only when it names one: `claude/claude-opus-5-6`, `gemini/gemini-3.6-flash`. A bare name
@@ -11,6 +12,8 @@ or `local/...` never leaves the lab.
 ```bash
 .venv/bin/python -m homelab_ai hub add-vendor claude --kind anthropic
 .venv/bin/python -m homelab_ai hub add-vendor gemini --kind gemini --parallel 8
+.venv/bin/python -m homelab_ai hub add-vendor deepseek --kind deepseek
+.venv/bin/python -m homelab_ai hub add-vendor kimi --kind kimi
 ```
 
 The key is asked for (or read from stdin), checked by listing the vendor's models, which costs nothing, and kept
@@ -19,8 +22,8 @@ encrypted in the database like the nodes' keys. The name is what apps put before
 
 | Command | |
 |---|---|
-| `hub add-vendor NAME --kind anthropic\|gemini [--parallel N] [--base-url URL]` | Adds an account, or gives it a new key. `--parallel`: requests at once (default 4); more wait in the queue |
-| `hub vendors` | The accounts, and whether each takes its key |
+| `hub add-vendor NAME --kind anthropic\|gemini\|deepseek\|kimi [--parallel N] [--base-url URL]` | Adds an account, or gives it a new key. `--parallel`: requests at once (default 4); more wait in the queue |
+| `hub vendors` | The accounts, whether each takes its key, and the balance of the prepaid ones (DeepSeek, Kimi) |
 | `hub set-vendor NAME --disable` / `--enable` / `--parallel N` | |
 | `hub remove-vendor NAME` | |
 
@@ -62,12 +65,23 @@ price of the id without it.
 .venv/bin/python -m homelab_ai hub usage --days 30
 ```
 
+DeepSeek charges twice its off-peak prices at peak hours, 01:00-04:00 and 06:00-10:00 UTC on weekdays. A price row
+can say so (`--peak-hours '1-5 01:00-04:00 06:00-10:00' --peak-factor 2`); DeepSeek's Chinese public holidays are
+off-peak, which the hub doesn't know, so on those days its costs come out a little high.
+
+Kimi's docs gave the full price of `kimi-k3.2-flash` only (its cache writes are counted at the input price). Add
+the others from [Kimi's pricing page](https://platform.kimi.ai/docs/pricing/chat) with `hub set-price kimi ...`;
+until then their cost is empty, and keys with a spending cap can't use them.
+
 Prices change: check [Anthropic's](https://platform.claude.com/docs/en/about-claude/pricing) and
-[Google's](https://aistudio.google.com/docs/pricing) pages now and then, and add a row with `--from` when one
+[Google's](https://aistudio.google.com/docs/pricing), [DeepSeek's](https://api-docs.deepseek.com/quick_start/pricing)
+and Kimi's pages now and then, and add a row with `--from` when one
 changes. A model with no price has an empty cost. A new release of the hub adds the prices it knows when it starts,
 and leaves rows that are there alone.
 
 ## What is translated
+
+### Claude and Gemini
 
 | OpenAI's request | Anthropic | Gemini |
 |---|---|---|
@@ -99,3 +113,29 @@ Things to know:
 - **Errors** come back in OpenAI's form with the vendor's status (Anthropic's `529 overloaded` as `503`) and its
   `Retry-After`. A reply that stops in the middle is recorded as `502`.
 - `/v1/completions` (prompt in, text out) isn't served for vendors: use `/v1/chat/completions`.
+
+### DeepSeek and Kimi
+
+Their APIs are OpenAI's already, so a request goes on nearly as it came, and the reply's chunks come back as the
+vendor sent them. What the hub changes:
+
+| | DeepSeek | Kimi |
+|---|---|---|
+| `max_completion_tokens` / `max_tokens` | sent as `max_tokens` | sent as `max_completion_tokens` |
+| `reasoning_effort` | passed on: `none` turns thinking off | the K3 models always think; when the app doesn't say, the hub asks for `high` (Kimi's own default is `max`, which costs the most). Models before K3.2 take `low`, `high` and `max`, so `medium` becomes `high` |
+| `temperature`, `top_p`, `n`, penalties | passed on (they do nothing while it thinks) | left out for the K3 models, which refuse anything but their fixed values |
+| `stop` | passed on | at most 5, or `400` |
+| images | `deepseek-flash` only | only as `data:` URLs, or `400` |
+| `/v1/embeddings` | none | none |
+
+- **Earlier reasoning goes back.** DeepSeek refuses a request with tools (`400`) when an earlier reply's
+  `reasoning_content` is missing, and Kimi asks for every reply back as it came. Many apps drop it, so the hub keeps
+  each reply's reasoning for an hour and puts it back into an assistant turn that comes without it. It finds the turn
+  by its tool call ids, or else by its text. The reasoning is kept in memory only, per app key: another app never
+  gets it.
+- With thinking on, DeepSeek refuses `tool_choice: "required"` or a named function: the app turns thinking off
+  (`reasoning_effort: "none"`) to use them.
+- A balance that has run out comes back as DeepSeek's `402`, or Kimi's `429` with type
+  `exceeded_current_quota_error`.
+- Both companies are in China. A key reaches them only when its models name the account (`--model 'deepseek/*'`),
+  so choose which apps' data may go there.

@@ -139,10 +139,16 @@ MIGRATIONS = [
                          ADD COLUMN usd_per_month numeric(12, 4) CHECK (usd_per_month > 0);
     ALTER TABLE requests ADD COLUMN cache_write_tokens integer, ADD COLUMN cache_write_1h_tokens integer;
     """,
+    """
+    ALTER TABLE vendor_accounts DROP CONSTRAINT vendor_accounts_kind_check,
+        ADD CONSTRAINT vendor_accounts_kind_check CHECK (kind IN ('anthropic', 'gemini', 'deepseek', 'kimi'));
+    ALTER TABLE prices ADD COLUMN peak_hours text,           -- such as 1-5 01:00-04:00 06:00-10:00 (ISO weekdays, UTC)
+                       ADD COLUMN peak_factor numeric(6, 3); -- the prices are times this at peak hours
+    """,
 ]
 PRICE_COLUMNS = ("kind", "model", "valid_from", "input", "output", "cache_read", "cache_write_5m", "cache_write_1h",
                  "long_from", "long_input", "long_output", "long_cache_read", "long_cache_write_5m", "long_cache_write_1h",
-                 "source")
+                 "peak_hours", "peak_factor", "source")
 
 
 def migrate(conn: psycopg.Connection):

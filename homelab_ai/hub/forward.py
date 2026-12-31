@@ -30,11 +30,12 @@ from .prices import Prices, Usage
 from .queue import NoTarget, Queue, QueueTimeout
 from .registry import Registry, Target
 from .usage import UsageWriter
+from .vendors import APP_HEADER
 
 logger = logging.getLogger("homelab_ai.hub")
 
 PATHS = {"chat": "/v1/chat/completions", "completion": "/v1/completions", "embedding": "/v1/embeddings"}
-VENDOR_WORDS = {"claude", "anthropic", "gemini", "google", "openai"}  # names apps use for vendors
+VENDOR_WORDS = {"claude", "anthropic", "gemini", "google", "openai", "deepseek", "kimi", "moonshot"}  # names apps use for vendors
 TRIES = 3
 NODE_TIMEOUT = httpx.Timeout(connect=5, read=600, write=60, pool=5)  # read: a slow board may take minutes for a long reply
 
@@ -110,7 +111,7 @@ class Forwarder:
         if call.vendor and row.get("target_model") and row.get("prompt_tokens") is not None:
             cost = self.prices.cost(call.vendor, row["target_model"], Usage(
                 row.get("prompt_tokens") or 0, row.get("completion_tokens") or 0, row.get("cached_tokens") or 0,
-                row.get("cache_write_tokens") or 0, row.get("cache_write_1h_tokens") or 0), call.started_at.date())
+                row.get("cache_write_tokens") or 0, row.get("cache_write_1h_tokens") or 0), call.started_at)
             row["cost_usd"] = cost
             if cost:
                 self.keys.spending.add(call.app.id, cost)
@@ -196,8 +197,9 @@ class Forwarder:
             try:
                 if node is None:
                     raise httpx.ConnectError("the node was removed")
+                headers = {**node.headers(), **({APP_HEADER: call.app.id} if call.vendor else {})}
                 request = self.client.build_request("POST", node.url + PATHS[call.endpoint], json=payload,
-                                                    headers=node.headers(), timeout=NODE_TIMEOUT)
+                                                    headers=headers, timeout=NODE_TIMEOUT)
                 response = await self.client.send(request, stream=True)
             except httpx.HTTPError as e:
                 self.queue.release(target)

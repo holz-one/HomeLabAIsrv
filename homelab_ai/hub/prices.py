@@ -9,7 +9,9 @@ A request's cost:
   (prompt - cached - cache writes) x input  +  cached x cache_read  +  cache writes x cache_write_5m / _1h
   +  completion x output
 where completion includes thinking. Some models cost more for long prompts: past long_from prompt tokens, the long_
-prices apply to the whole request. Local models cost nothing, and their cost stays empty.
+prices apply to the whole request. Some vendors (DeepSeek) charge more at peak hours: a row's prices are times
+peak_factor at its peak_hours, such as "1-5 01:00-04:00 06:00-10:00" (ISO weekdays, Monday = 1, then UTC times).
+Local models cost nothing, and their cost stays empty.
 """
 
 import re
@@ -23,14 +25,19 @@ _DATED = re.compile(r"-(\d{8}|\d{2}-\d{4}|latest)$")  # claude-haiku-4-5-2025100
 
 ANTHROPIC = "https://platform.claude.com/docs/en/about-claude/pricing (2026-12-31)"
 GEMINI = "https://aistudio.google.com/docs/pricing (2026-12-31)"
+DEEPSEEK = "https://api-docs.deepseek.com/quick_start/pricing (2026-12-31)"
+KIMI = "https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart.md (2026-12-31)"
+SOURCES = {"anthropic": ANTHROPIC, "gemini": GEMINI, "deepseek": DEEPSEEK, "kimi": KIMI}
+DEEPSEEK_PEAK = "1-5 01:00-04:00 06:00-10:00"  # Chinese public holidays are off-peak too; the hub doesn't know them
 EPOCH = "2000-01-01"
 
 
 def _p(kind, model, input, output, cache_read=None, cache_write_5m=None, cache_write_1h=None, valid_from=EPOCH,
-       long_from=None, long=None, source=None):
+       long_from=None, long=None, source=None, peak_hours=None, peak_factor=None):
     row = {"kind": kind, "model": model, "valid_from": valid_from, "input": input, "output": output,
            "cache_read": cache_read, "cache_write_5m": cache_write_5m, "cache_write_1h": cache_write_1h,
-           "long_from": long_from, "source": source or (ANTHROPIC if kind == "anthropic" else GEMINI)}
+           "long_from": long_from, "peak_hours": peak_hours, "peak_factor": peak_factor,
+           "source": source or SOURCES[kind]}
     for name, value in zip(FIELDS, long or (None,) * 5):
         row[f"long_{name}"] = value
     return row
@@ -74,6 +81,11 @@ SEED = [
     _p("gemini", "gemini-2.5-flash-lite", 0.10, 0.40, 0.01),
     _p("gemini", "gemini-embedding-001", 0.15, 0),
     _p("gemini", "gemini-embedding-2", 0.20, 0),
+    # DeepSeek: off-peak prices, twice that at peak hours; cache writes cost nothing extra
+    _p("deepseek", "deepseek-flash", 0.15, 0.60, 0.003, peak_hours=DEEPSEEK_PEAK, peak_factor=2),
+    _p("deepseek", "deepseek-v4-pro", 0.66, 1.98, 0.022, peak_hours=DEEPSEEK_PEAK, peak_factor=2),
+    # Kimi: the only full price its docs gave; its cache writes are priced as input until known
+    _p("kimi", "kimi-k3.2-flash", 0.30, 1.20, 0.006),
 ]
 
 
@@ -114,8 +126,10 @@ class Prices:
         current = [r for r in found if _as_date(r["valid_from"]) <= on]
         return current[-1] if current else None
 
-    def cost(self, kind: str, model: str, usage: Usage, on: date | None = None) -> Decimal | None:
-        price = self.find(kind, model, on)
+    def cost(self, kind: str, model: str, usage: Usage, on: date | datetime | None = None) -> Decimal | None:
+        """on: when the request was made; a datetime, for the prices that change with the hour."""
+        at = on if isinstance(on, datetime) else None
+        price = self.find(kind, model, at.astimezone(UTC).date() if at else on)
         if price is None:
             return None
         long = price.get("long_from") is not None and usage.prompt > price["long_from"]
@@ -128,7 +142,20 @@ class Prices:
         plain = max(0, usage.prompt - usage.cached - usage.cache_write - usage.cache_write_1h)
         total = (plain * p["input"] + usage.cached * p["cache_read"] + usage.cache_write * p["cache_write_5m"]
                  + usage.cache_write_1h * p["cache_write_1h"] + usage.completion * p["output"])
+        if price.get("peak_hours") and price.get("peak_factor") and at is not None and peak(price["peak_hours"], at):
+            total *= _d(price["peak_factor"])
         return (total / Decimal(1_000_000)).quantize(Decimal("0.00000001"))
+
+
+def peak(hours: str, at: datetime) -> bool:
+    """Whether a time is in peak hours such as "1-5 01:00-04:00 06:00-10:00" (ISO weekdays, then UTC times)."""
+    days, *spans = hours.split()
+    first, _, last = days.partition("-")
+    at = at.astimezone(UTC) if at.tzinfo else at.replace(tzinfo=UTC)
+    if not int(first) <= at.isoweekday() <= int(last or first):
+        return False
+    now = at.strftime("%H:%M")
+    return any(start <= now < end for start, _, end in (span.partition("-") for span in spans))
 
 
 def _as_date(value) -> date:

@@ -270,13 +270,92 @@ class FakeGemini:
         return Starlette(routes=[Route("/v1beta/models", models), Route("/v1beta/models/{rest:path}", call, methods=["POST"])])
 
 
+class FakeCompatible:
+    """An OpenAI-format vendor (DeepSeek, Kimi): /models, a balance, and a streamed /chat/completions."""
+
+    def __init__(self, kind):
+        self.kind, self.requests, self.fail = kind, [], None
+        self.key = f"{kind}-test-key"
+        self.reasoning, self.tool = "Let me think.", None
+        self.headers: dict[str, str] = {}
+        prefix = "" if kind == "deepseek" else "/v1"
+        self.prefix = prefix
+
+    def app(self):
+        def refused(request):
+            if request.headers.get("authorization") != f"Bearer {self.key}":
+                return JSONResponse({"error": {"message": "Authentication Fails", "type": "authentication_error"}}, 401)
+            return None
+
+        async def models(request: Request):
+            if (no := refused(request)) is not None:
+                return no
+            if self.kind == "deepseek":
+                data = [{"id": "deepseek-flash", "object": "model", "owned_by": "deepseek", "name": "DeepSeek-V4.1-Flash",
+                         "context_window": 1048576, "input_modalities": ["text", "image"]},
+                        {"id": "deepseek-v4-pro", "object": "model", "owned_by": "deepseek", "context_window": 1048576,
+                         "input_modalities": ["text"]}]
+            else:
+                data = [{"id": "kimi-k3.2-flash", "object": "model", "context_length": 1048576, "supports_image_in": True},
+                        {"id": "kimi-k3.1-pro", "object": "model", "context_length": 1048576, "supports_image_in": True}]
+            return JSONResponse({"object": "list", "data": data})
+
+        async def balance(request: Request):
+            if self.kind == "deepseek":
+                return JSONResponse({"is_available": True, "balance_infos": [
+                    {"currency": "USD", "total_balance": "9.50", "granted_balance": "0", "topped_up_balance": "9.50"}]})
+            return JSONResponse({"code": 0, "data": {"available_balance": 4.25, "voucher_balance": 0, "cash_balance": 4.25},
+                                 "status": True})
+
+        async def chat(request: Request):
+            if (no := refused(request)) is not None:
+                return no
+            body = await request.json()
+            self.requests.append({"headers": dict(request.headers), "body": body})
+            if self.fail:
+                status, error = self.fail
+                return JSONResponse(error, status)
+            base = {"id": "c1", "object": "chat.completion.chunk", "created": 1, "model": body["model"]}
+            deltas = [{"role": "assistant", "content": "", "reasoning_content": self.reasoning[:5]},
+                      {"reasoning_content": self.reasoning[5:]}]
+            if self.tool:
+                deltas += [{"tool_calls": [{"index": 0, "id": self.tool[0], "type": "function",
+                                            "function": {"name": self.tool[1], "arguments": ""}}]},
+                           {"tool_calls": [{"index": 0, "function": {"arguments": json.dumps(self.tool[2])}}]}]
+                finish = "tool_calls"
+            else:
+                deltas += [{"content": "Hi "}, {"content": "there"}]
+                finish = "stop"
+            events = [(None, {**base, "choices": [{"index": 0, "delta": d, "finish_reason": None}]}) for d in deltas]
+            events.append((None, {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]}))
+            if self.kind == "deepseek":
+                usage = {"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100,
+                         "prompt_tokens_details": {"cached_tokens": 800}, "prompt_cache_hit_tokens": 800,
+                         "prompt_cache_miss_tokens": 200, "completion_tokens_details": {"reasoning_tokens": 60}}
+            else:
+                usage = {"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100,
+                         "prompt_tokens_details": {"cached_tokens": 600, "cache_write_tokens": 300},
+                         "completion_tokens_details": {"reasoning_tokens": 60}}
+            events.append((None, {**base, "choices": [], "usage": usage}))
+            response = sse(events)
+            response.headers.update(self.headers)
+            return response
+
+        balance_path = "/user/balance" if self.kind == "deepseek" else "/v1/users/me/balance"
+        return Starlette(routes=[Route(f"{self.prefix}/models", models), Route(balance_path, balance),
+                                 Route(f"{self.prefix}/chat/completions", chat, methods=["POST"])])
+
+
 class Vendors(httpx.AsyncBaseTransport):
     """Reaches the fake vendors by their real host names."""
 
     def __init__(self):
         self.anthropic, self.gemini = FakeAnthropic(), FakeGemini()
+        self.deepseek, self.kimi = FakeCompatible("deepseek"), FakeCompatible("kimi")
         self._transports = {"api.anthropic.com": httpx.ASGITransport(app=self.anthropic.app()),
-                            "generativelanguage.googleapis.com": httpx.ASGITransport(app=self.gemini.app())}
+                            "generativelanguage.googleapis.com": httpx.ASGITransport(app=self.gemini.app()),
+                            "api.deepseek.com": httpx.ASGITransport(app=self.deepseek.app()),
+                            "api.moonshot.ai": httpx.ASGITransport(app=self.kimi.app())}
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         transport = self._transports.get(request.url.host)
@@ -310,7 +389,8 @@ class Lab:
         return node
 
     def add_vendor(self, name, kind, key=None, parallel=4):
-        key = key or {"anthropic": "sk-ant-test-key", "gemini": "gemini-test-key"}[kind]
+        key = key or {"anthropic": "sk-ant-test-key", "gemini": "gemini-test-key", "deepseek": "deepseek-test-key",
+                      "kimi": "kimi-test-key"}[kind]
         with self.conn() as conn:
             db.put_vendor(conn, self.master, name, kind, key, parallel)
 

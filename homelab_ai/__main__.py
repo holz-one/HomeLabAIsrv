@@ -15,14 +15,15 @@ python -m homelab_ai <command>
   hub nodes                                  the nodes, and whether each answers
   hub set-node NAME [--enable|--disable] [--priority N]
   hub remove-node NAME
-  hub add-vendor NAME --kind anthropic|gemini [--parallel N] [--base-url URL]
+  hub add-vendor NAME --kind anthropic|gemini|deepseek|kimi [--parallel N] [--base-url URL]
                                              add a vendor account (apps then ask for NAME/<model>); the key is asked for
   hub vendors                                the vendor accounts, and whether each answers
   hub set-vendor NAME [--enable|--disable] [--parallel N]
   hub remove-vendor NAME
-  hub prices [--kind anthropic|gemini] [--model TEXT]
+  hub prices [--kind anthropic|gemini|deepseek|kimi] [--model TEXT]
                                              what vendors' models cost, per million tokens
-  hub set-price KIND MODEL --input USD --output USD [--cache-read USD] [--cache-write USD] [--cache-write-1h USD] [--from DATE]
+  hub set-price KIND MODEL --input USD --output USD [--cache-read USD] [--cache-write USD] [--cache-write-1h USD]
+                [--from DATE] [--peak-hours '1-5 01:00-04:00' --peak-factor 2]
   hub usage [--days N]                       requests, tokens and cost per app and model
   hub check-embeddings MODEL --texts FILE    whether the nodes with an embedding model make the same vectors
   app new NAME [--model PATTERN ...] [--rpm N] [--parallel N] [--batch] [--keep-bodies none|full]
@@ -44,6 +45,8 @@ from pathlib import Path
 import yaml
 
 from . import config, keys
+
+KIND_CHOICES = ("anthropic", "gemini", "deepseek", "kimi")  # hub.vendors.KINDS, without importing the hub here
 
 
 def _example_text() -> str:
@@ -239,11 +242,23 @@ def hub_command(args) -> int:
                          for c in ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")]
                 long = f"  over {r['long_from']:,} prompt tokens: {float(r['long_input']):g} / {float(r['long_output']):g}" \
                     if r["long_from"] else ""
-                print(f"{'':<27}{r['kind']:<10} {r['model']:<26} {r['valid_from']!s:<10} {' '.join(cells)}{long}")
+                peak = f"  x{float(r['peak_factor']):g} at {r['peak_hours']} UTC" if r.get("peak_hours") else ""
+                print(f"{'':<27}{r['kind']:<10} {r['model']:<26} {r['valid_from']!s:<10} {' '.join(cells)}{long}{peak}")
         elif args.action == "set-price":
+            if args.peak_hours:
+                from datetime import UTC, datetime
+
+                from .hub.prices import peak
+                try:
+                    peak(args.peak_hours, datetime.now(UTC))
+                except ValueError as e:
+                    raise ValueError(f"--peak-hours is like '1-5 01:00-04:00 06:00-10:00', not {args.peak_hours!r}") from e
+                if not args.peak_factor:
+                    raise ValueError("--peak-hours needs --peak-factor too")
             row = db.set_price(conn, {"kind": args.kind, "model": args.model, "valid_from": args.valid_from,
                                       "input": args.input, "output": args.output, "cache_read": args.cache_read,
                                       "cache_write_5m": args.cache_write, "cache_write_1h": args.cache_write_1h,
+                                      "peak_hours": args.peak_hours, "peak_factor": args.peak_factor,
                                       "source": "hub set-price"})
             print(f"{row['kind']} {row['model']} from {row['valid_from']}: {float(row['input']):g} in, "
                   f"{float(row['output']):g} out per million tokens. The hub uses it within seconds.")
@@ -276,15 +291,23 @@ def _check_vendor(kind: str, key: str, base_url: str | None) -> str:
 
     async def ask():
         adapter = vendors.VendorTransport().adapters[kind]
+        account = vendors.Account("check", kind, base_url)
         async with httpx.AsyncClient(timeout=20) as client:
-            return await adapter.models(client, vendors.Account("check", kind, base_url), key)
+            found = await adapter.models(client, account, key)
+            balance = None
+            if hasattr(adapter, "balance_of"):  # the prepaid ones
+                try:
+                    balance = await adapter.balance_of(client, account, key)
+                except (vendors.VendorError, httpx.HTTPError, ValueError) as e:
+                    balance = f"unknown ({e})"
+            return found, balance
     try:
-        found = asyncio.run(ask())
+        found, balance = asyncio.run(ask())
     except vendors.VendorError as e:
         return f"refused ({e})"
     except httpx.HTTPError as e:
         return f"can't be reached ({e or type(e).__name__})"
-    return f"answers, {len(found)} models"
+    return f"answers, {len(found)} models" + (f", balance {balance}" if balance else "")
 
 
 def _check_embeddings(cfg, conn, db, args) -> int:
@@ -433,7 +456,7 @@ def main(argv=None) -> int:
     q.add_argument("--json", help="also write the results to this file")
     q = hub.add_parser("add-vendor")
     q.add_argument("name", help="what apps put before the model: claude, gemini, ...")
-    q.add_argument("--kind", choices=("anthropic", "gemini"), required=True)
+    q.add_argument("--kind", choices=KIND_CHOICES, required=True)
     q.add_argument("--parallel", type=int, default=4, help="requests at once to this account")
     q.add_argument("--base-url", help="another address for the vendor's API; usually not needed")
     hub.add_parser("vendors")
@@ -445,10 +468,10 @@ def main(argv=None) -> int:
     q = hub.add_parser("remove-vendor")
     q.add_argument("name")
     q = hub.add_parser("prices")
-    q.add_argument("--kind", choices=("anthropic", "gemini"))
+    q.add_argument("--kind", choices=KIND_CHOICES)
     q.add_argument("--model")
     q = hub.add_parser("set-price", help="USD per million tokens, from a date on (today, if not given)")
-    q.add_argument("kind", choices=("anthropic", "gemini"))
+    q.add_argument("kind", choices=KIND_CHOICES)
     q.add_argument("model")
     q.add_argument("--input", type=float, required=True)
     q.add_argument("--output", type=float, required=True)
@@ -456,6 +479,9 @@ def main(argv=None) -> int:
     q.add_argument("--cache-write", type=float, help="5-minute cache writes")
     q.add_argument("--cache-write-1h", type=float)
     q.add_argument("--from", dest="valid_from", default=time.strftime("%Y-%m-%d", time.gmtime()))
+    q.add_argument("--peak-hours", help="when the prices are higher: ISO weekdays, then UTC times, such as "
+                                        "'1-5 01:00-04:00 06:00-10:00'")
+    q.add_argument("--peak-factor", type=float, help="the prices are times this at peak hours")
     q = hub.add_parser("usage")
     q.add_argument("--days", type=int, default=7)
     p = sub.add_parser("app")
