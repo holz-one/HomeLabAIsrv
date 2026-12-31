@@ -128,7 +128,8 @@ and a slow one helps only when the fast one is full. Otherwise the request waits
 `queue_timeout_seconds` gets `429` with `Retry-After`. When a node can't be reached, or answers `429` or `503`, the
 request goes to another node that has the model (three tries in all).
 
-The queue is in the hub's memory: a restart of the hub ends the requests that are waiting.
+The queue is in the hub's memory: a restart of the hub ends the requests that are waiting. [Batches](batches.md)
+are in the database, and carry on.
 
 ## Usage
 
@@ -144,6 +145,7 @@ Every request is a row in `requests`, partitioned by month:
 | `cache_write_tokens`, `cache_write_1h_tokens` | prompt tokens a vendor wrote to its cache (5 minutes; 1 hour) |
 | `queue_ms`, `first_token_ms`, `total_ms`, `attempts` | time waiting for a node, to the first word, in all; tries |
 | `cost_usd` | a vendor's reply, at the prices the hub knows ([vendors](vendors.md#prices)); empty for nodes |
+| `batch_id` | the [batch](batches.md) it was part of |
 
 ```bash
 .venv/bin/python -m homelab_ai hub usage --days 30

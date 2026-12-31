@@ -38,6 +38,7 @@ PATHS = {"chat": "/v1/chat/completions", "completion": "/v1/completions", "embed
 VENDOR_WORDS = {"claude", "anthropic", "gemini", "google", "openai", "deepseek", "kimi", "moonshot"}  # names apps use for vendors
 TRIES = 3
 NODE_TIMEOUT = httpx.Timeout(connect=5, read=600, write=60, pool=5)  # read: a slow board may take minutes for a long reply
+BATCH_WAIT = 300  # seconds a batch's request waits in the queue before it goes back to its batch, to be tried later
 
 
 class HubError(Exception):
@@ -71,6 +72,7 @@ class Call:
     row: dict[str, Any] = field(default_factory=dict)
     counted: bool = False
     vendor: str | None = None  # anthropic, gemini: the kind of vendor it went to
+    batch_id: str | None = None  # the batch it is part of (batches.py)
 
     def ms(self) -> int:
         return round((time.perf_counter() - self.t0) * 1000)
@@ -117,15 +119,17 @@ class Forwarder:
                 self.keys.spending.add(call.app.id, cost)
         row.update(started_at=call.started_at, app_key_id=call.app.id, app_name=call.app.name, endpoint=call.endpoint,
                    api=call.api, stream=bool(row.get("stream")), status=status, error=error, total_ms=call.ms(),
-                   client_ip=call.client_ip or None)
+                   client_ip=call.client_ip or None, batch_id=call.batch_id)
         if call.app.keep_bodies == "full":
             row["bodies"] = {"request": call.body, "reply": reply}
         self.usage.record(row)
 
     # -- The request ---------------------------------------------------------------
-    async def open(self, app: AppKey, endpoint: str, body: dict[str, Any], client_ip: str | None, api: str = "openai") -> Answer:
-        """Sends the request on. Raises HubError for what the hub itself refuses, after recording it."""
-        call = Call(app, endpoint, api, body, client_ip)
+    async def open(self, app: AppKey, endpoint: str, body: dict[str, Any], client_ip: str | None, api: str = "openai",
+                   batch_id: str | None = None) -> Answer:
+        """Sends the request on. Raises HubError for what the hub itself refuses, after recording it.
+        batch_id: a request of a batch, which waits behind every interactive one, and longer."""
+        call = Call(app, endpoint, api, body, client_ip, batch_id=batch_id)
         try:
             return await self._open(call)
         except HubError as e:
@@ -177,8 +181,10 @@ class Forwarder:
             call.row["attempts"] = attempt
             waited = time.perf_counter()
             try:
-                target = await self.queue.acquire(lambda: self.registry.targets(requested, embedding), call.app.priority,
-                                                  self.queue_timeout(), frozenset(avoid))
+                target = await self.queue.acquire(lambda: self.registry.targets(requested, embedding),
+                                                  "batch" if call.batch_id else call.app.priority,
+                                                  BATCH_WAIT if call.batch_id else self.queue_timeout(), frozenset(avoid),
+                                                  counted=not call.batch_id)
             except NoTarget:
                 raise HubError(503, f"No node that has {model} is up now", "server_error", "no_node") from None
             except QueueTimeout as e:

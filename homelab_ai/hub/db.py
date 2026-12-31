@@ -8,6 +8,8 @@ The hub's PostgreSQL database: its schema, and what the hub and its commands kee
   prices          what vendors' models cost, per million tokens, from a date on
   requests        one row per call, for usage and cost; partitioned by month
   request_bodies  prompts and replies, only for app keys whose keep_bodies is "full"
+  files           files apps upload for batches, and the batches' output files
+  batches, batch_items   batches of requests (OpenAI's Batch API), and their requests until the output is made
 
 The schema is made, and brought up to date, when the hub starts or `python -m homelab_ai hub init` runs.
 """
@@ -144,6 +146,63 @@ MIGRATIONS = [
         ADD CONSTRAINT vendor_accounts_kind_check CHECK (kind IN ('anthropic', 'gemini', 'deepseek', 'kimi'));
     ALTER TABLE prices ADD COLUMN peak_hours text,           -- such as 1-5 01:00-04:00 06:00-10:00 (ISO weekdays, UTC)
                        ADD COLUMN peak_factor numeric(6, 3); -- the prices are times this at peak hours
+    """,
+    """
+    CREATE TABLE files (
+        id          text PRIMARY KEY,                  -- file-<hex>
+        app_key_id  text NOT NULL,                     -- only this key sees it
+        purpose     text NOT NULL,                     -- batch (uploaded), batch_output (made by the hub)
+        filename    text NOT NULL,
+        bytes       integer NOT NULL,
+        content     bytea NOT NULL,
+        created_at  timestamptz NOT NULL DEFAULT now(),
+        expires_at  timestamptz                        -- NULL: kept until deleted
+    );
+    CREATE INDEX ON files (app_key_id, created_at);
+
+    CREATE TABLE batches (
+        id          text PRIMARY KEY,                  -- batch_<hex>
+        app_key_id  text NOT NULL,
+        endpoint    text NOT NULL,                     -- /v1/chat/completions, /v1/completions, /v1/embeddings
+        input_file_id text NOT NULL,
+        completion_window text NOT NULL,
+        status      text NOT NULL,                     -- failed, in_progress, cancelling, then completed, expired or cancelled
+        metadata    jsonb,
+        errors      jsonb,                             -- why the input file was refused
+        output_file_id text,
+        error_file_id text,
+        total       integer NOT NULL DEFAULT 0,
+        completed   integer NOT NULL DEFAULT 0,
+        failed      integer NOT NULL DEFAULT 0,
+        created_at  timestamptz NOT NULL DEFAULT now(),
+        in_progress_at timestamptz,
+        expires_at  timestamptz,
+        finalizing_at timestamptz,
+        completed_at timestamptz,
+        failed_at   timestamptz,
+        expired_at  timestamptz,
+        cancelling_at timestamptz,
+        cancelled_at timestamptz
+    );
+    CREATE INDEX ON batches (app_key_id, created_at);
+    CREATE INDEX ON batches (status);
+
+    CREATE TABLE batch_items (                         -- a batch's requests, until its output files are made
+        batch_id    text NOT NULL REFERENCES batches (id) ON DELETE CASCADE,
+        line        integer NOT NULL,                  -- its line in the input file, from 1
+        custom_id   text NOT NULL,
+        body        jsonb NOT NULL,
+        status      text NOT NULL DEFAULT 'pending',   -- pending, done, failed
+        tries       integer NOT NULL DEFAULT 0,
+        not_before  timestamptz,                       -- a request tried again waits until then
+        status_code integer,
+        response    jsonb,
+        error       jsonb,
+        PRIMARY KEY (batch_id, line)
+    );
+    CREATE INDEX ON batch_items (batch_id, line) WHERE status = 'pending';
+
+    ALTER TABLE requests ADD COLUMN batch_id text;   -- the batch it was part of
     """,
 ]
 PRICE_COLUMNS = ("kind", "model", "valid_from", "input", "output", "cache_read", "cache_write_5m", "cache_write_1h",

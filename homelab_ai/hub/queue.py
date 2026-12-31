@@ -4,6 +4,9 @@ The queue for requests that wait for a node. Each backend on each node takes as 
 model (among nodes of one priority, the least busy), and otherwise waits. Interactive requests go before batch ones,
 and then first come, first served.
 
+Requests of the hub's batches (batches.py) wait as batch requests, and don't count towards max_waiting: the batch
+runner keeps their number down itself (batch_parallel).
+
 The queue lives in the hub's memory: the app's connection waits with it. How long each request waited is kept with
 its usage record.
 """
@@ -33,6 +36,7 @@ class _Waiter:
     targets: Callable[[], list[Target]] = field(compare=False)
     future: asyncio.Future = field(compare=False)
     avoid: frozenset = field(compare=False, default=frozenset())
+    counted: bool = field(compare=False, default=True)  # counts towards max_waiting
 
 
 class Queue:
@@ -68,16 +72,17 @@ class Queue:
                 waiter.future.set_result(target)
 
     async def acquire(self, targets: Callable[[], list[Target]], priority: str = "interactive", timeout: float = 120,
-                      avoid: frozenset = frozenset()) -> Target:
+                      avoid: frozenset = frozenset(), counted: bool = True) -> Target:
         """
         A place to send the request to; call release() with it when the request is done.
         targets(): where the model can run now. avoid: nodes that already failed this request, used only as a last resort.
+        counted: whether it counts towards max_waiting (not the requests of the hub's own batches).
         Raises NoTarget, or QueueTimeout.
         """
         future = asyncio.get_running_loop().create_future()
-        waiter = _Waiter((PRIORITY.get(priority, 0), next(self._count)), targets, future, avoid)
-        if len(self.waiting) >= self.max_waiting:
-            raise QueueTimeout(f"{len(self.waiting)} requests are waiting already")
+        waiter = _Waiter((PRIORITY.get(priority, 0), next(self._count)), targets, future, avoid, counted)
+        if counted and self.counted_waiting() >= self.max_waiting:
+            raise QueueTimeout(f"{self.counted_waiting()} requests are waiting already")
         self.waiting.append(waiter)
         self.waiting.sort()
         self.dispatch()
@@ -90,6 +95,9 @@ class Queue:
             self._give_up(waiter)
             raise QueueTimeout(f"no node was free within {timeout:g} seconds")
         return future.result()
+
+    def counted_waiting(self) -> int:
+        return sum(1 for w in self.waiting if w.counted)
 
     def _give_up(self, waiter: _Waiter):
         if waiter in self.waiting:
