@@ -11,6 +11,7 @@ target-version = "py311"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]  # plain `pytest`, as CI runs it, does not put the repo on sys.path
 filterwarnings = [
     # Starlette's test client asks for another HTTP library; httpx is what the hub uses, so the tests keep it
     "ignore:Using `httpx` with `starlette.testclient`",
