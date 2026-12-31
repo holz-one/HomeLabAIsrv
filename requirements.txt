@@ -1,5 +1,14 @@
-# Pure Python on purpose: every one installs on riscv64 boards without compiling
+# Pure Python on purpose: these install on riscv64 boards without compiling
 starlette>=0.40
 uvicorn>=0.30
 httpx>=0.27
 pyyaml>=6.0
+jinja2>=3.1          # chat templates of .rkllm models
+requests>=2.31       # downloading models from Hugging Face
+
+# Rockchip NPU (rkllm) only
+numpy>=1.24; platform_machine == "aarch64"
+pillow>=10; platform_machine == "aarch64"
+
+# The Orange Pi RV2's ONNX runtime has no wheel on PyPI: install.sh --wheel installs Orange Pi's
+# onnxruntime_genai (ky-ort package). Its embedding models also need: tokenizers, numpy.

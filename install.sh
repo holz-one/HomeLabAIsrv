@@ -12,6 +12,8 @@ APP_USER="${SUDO_USER:-$(id -un)}"
 ROLE=""
 NAME=""
 ALLOW=()
+MODELS_DIR=""
+WHEELS=()
 START_AT_BOOT=false
 INSTALL_SERVICE=true
 
@@ -24,6 +26,8 @@ Usage: sudo $0 --role node|hub|both [options]
   --allow <cidr>     A network that may connect, such as your lab's 192.168.1.0/24. Repeat for more.
                      Without it, only this machine can
   --user <user>      Who the services run as (default: ${APP_USER})
+  --models-dir <dir> Where the node's models are (default: models/ here): one folder per backend, rv2 and rkllm
+  --wheel <file>     Also install this Python wheel, such as Orange Pi's onnxruntime_genai for the RV2. Repeatable
   --start-at-boot    Start the services when the machine starts
   --no-service       Only set up Python and config.yaml; no systemd services
 EOF
@@ -34,6 +38,8 @@ while [ $# -gt 0 ]; do
         --role) ROLE="${2:-}"; shift 2 ;;
         --name) NAME="${2:-}"; shift 2 ;;
         --allow) ALLOW+=(--allow "${2:-}"); shift 2 ;;
+        --models-dir) MODELS_DIR="${2:-}"; shift 2 ;;
+        --wheel) WHEELS+=("$(realpath "${2:-}")"); shift 2 ;;
         --user) APP_USER="${2:-}"; shift 2 ;;
         --start-at-boot) START_AT_BOOT=true; shift ;;
         --no-service) INSTALL_SERVICE=false; shift ;;
@@ -63,11 +69,23 @@ else
     [ -x "${VENV}/bin/python" ] || as_user python3 -m venv "$VENV"
     as_user "${VENV}/bin/pip" install -q -r "${APP_DIR}/requirements.txt"
 fi
+pip_install() {
+    if [ -n "$UV" ]; then as_user "$UV" pip install -q --python "${VENV}/bin/python" "$@"; else as_user "${VENV}/bin/pip" install -q "$@"; fi
+}
+if [ "${#WHEELS[@]}" -gt 0 ]; then
+    for wheel in "${WHEELS[@]}"; do [ -r "$wheel" ] || { echo "Can't read the wheel ${wheel}." >&2; exit 1; }; done
+    pip_install "${WHEELS[@]}"
+fi
+if [ "$ROLE" != hub ] && [ "$(uname -m)" = riscv64 ]; then
+    pip_install numpy tokenizers   # embedding models of the rv2 backend
+    "${VENV}/bin/python" -c "import onnxruntime_genai" 2>/dev/null \
+        || echo "Note: onnxruntime_genai is missing, so the rv2 backend can't run models. Install Orange Pi's wheel with --wheel."
+fi
 echo "Python packages are installed in ${VENV}."
 
 # -- Settings and the node's key --------------------------------------------------
 cd "$APP_DIR"
-as_user "${VENV}/bin/python" -m homelab_ai setup --role "$ROLE" --name "$NAME" "${ALLOW[@]}"
+as_user "${VENV}/bin/python" -m homelab_ai setup --role "$ROLE" --name "$NAME" "${ALLOW[@]}" --models-dir "$MODELS_DIR"
 if [ "$ROLE" != hub ]; then
     as_user "${VENV}/bin/python" -m homelab_ai node init
 fi

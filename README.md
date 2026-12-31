@@ -17,8 +17,9 @@ apps ──► ai.example.com (hub) ──┬─► npu-node.ai.example.com     
 
 ## Status
 
-Early: phase 2 of 9 ([plan](docs/PLAN.md)). The installer, settings and node keys work, and nodes and the hub answer
-`/health`. Models, the queue and vendors come next.
+Early: phase 3 of 9 ([plan](docs/PLAN.md)). Nodes run models: chat, completions and embeddings in OpenAI's format, on
+the Rockchip NPU, the RV2's ONNX runtime and Ollama. The hub answers `/health` only; app keys, the queue and vendors
+come next.
 
 ## Hardware
 
@@ -29,7 +30,7 @@ Built and tested on single-board computers, so their AI accelerators are easy to
 | Orange Pi 5 Plus (Rockchip RK3588) | rkllm on the 6 TOPS NPU (`.rkllm` models, Rockchip's runtime 1.3) | chat, vision | phase 3 |
 | Orange Pi RV2 (SpacemiT K1, `riscv64`) | ONNX Runtime GenAI, in Orange Pi's model layout | embeddings, small chat models | phase 3 |
 | Any ARM or x86 machine | Ollama on the CPU | embeddings, small chat models | phase 3 |
-| PC with a GPU | Ollama, Hugging Face Transformers | chat | phase 3 |
+| PC with a GPU | Ollama; Hugging Face Transformers later | chat with larger models, embeddings, vision, tool calls, batch jobs | Ollama: phase 3; Transformers: phase 9 |
 
 The hub itself is light enough for any of them; an always-on board such as the Orange Pi RV2 works well.
 

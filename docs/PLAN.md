@@ -84,9 +84,10 @@ requests per minute, and a spending cap per day or month.
 ## Phases
 
 1. ~~Rename DuckLakeHouse's `aisrv` services to `ducklakehouse`~~: done, DuckLakeHouse PR #26
-2. **This repo: settings, keys, `install.sh --role`, a node and a hub that answer `/health`** ← now
-3. Node: move `ai_backends/` from DuckLakeHouse (rv2, rkllm, huggingface) and add Ollama; `/v1/*`; slots in `/node/status`.
-   Install on the NPU and RISC-V nodes, then the CPU node
+2. ~~This repo: settings, keys, `install.sh --role`, a node and a hub that answer `/health`~~: done
+3. **Node: move `ai_backends/` from DuckLakeHouse (rv2, rkllm, huggingface) and add Ollama; `/v1/*`; slots in `/node/status`.
+   Install on the NPU and RISC-V nodes, then the CPU node** ← now. The code is done; Ollama's own `/api/*` moves to the hub
+   in phase 4
 4. Hub: PostgreSQL schema, app keys, node registry, proxying with streaming, queue for interactive requests, usage records
 5. Vendors: Anthropic and Gemini adapters, the price table
 6. Batch API

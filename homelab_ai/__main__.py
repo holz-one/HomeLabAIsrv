@@ -1,7 +1,7 @@
 """
 python -m homelab_ai <command>
 
-  setup --role node|hub|both [--name NAME] [--allow CIDR ...]
+  setup --role node|hub|both [--name NAME] [--allow CIDR ...] [--models-dir PATH]
                                              write config.yaml, or set the role (and name, networks) in an existing one
   check                                      read config.yaml and say what is wrong with it
   serve node|hub                             run a service (what the systemd units run)
@@ -42,7 +42,7 @@ def _allow(text: str, cidr: str) -> str:
     return text
 
 
-def setup(role: str, name: str = "", allow: tuple = ()) -> str:
+def setup(role: str, name: str = "", allow: tuple = (), models_dir: str = "") -> str:
     if name and not NAME.match(name):
         raise config.ConfigError(f"--name must be a host name such as gpu-node, not {name!r}")
     networks = []
@@ -60,6 +60,14 @@ def setup(role: str, name: str = "", allow: tuple = ()) -> str:
         text = re.sub(r'(?m)^(\s+name:\s*)"[^"\n]*"', rf'\g<1>"{name}"', text, count=1)
     for cidr in networks:
         text = _allow(text, cidr)
+    if models_dir:
+        if '"' in models_dir or "\n" in models_dir:
+            raise config.ConfigError("--models-dir can't hold quotes or line breaks")
+        text, count = re.subn(r'(?m)^(\s+models_dir:\s*)"[^"\n]*"', rf'\g<1>"{models_dir}"', text, count=1)
+        if not count:  # a config.yaml from before models_dir: add it after key_file
+            text, count = re.subn(r'(?m)^(\s+)(key_file:.*)$', rf'\g<1>\g<2>\n\g<1>models_dir: "{models_dir}"', text, count=1)
+        if not count:
+            raise config.ConfigError(f"Set node.models_dir in {config.config_path()} yourself")
     config.validate(config._merge(config.DEFAULTS, yaml.safe_load(text) or {}))
     created = not path.exists()
     path.write_text(text, encoding="utf-8")
@@ -114,6 +122,7 @@ def main(argv=None) -> int:
     p.add_argument("--role", choices=config.ROLES, required=True)
     p.add_argument("--name", default="")
     p.add_argument("--allow", action="append", default=[], metavar="CIDR", help="a network that may connect, such as 192.168.1.0/24")
+    p.add_argument("--models-dir", default="", metavar="PATH", help="where the models are: one folder per backend (rv2, rkllm)")
     sub.add_parser("check")
     p = sub.add_parser("serve")
     p.add_argument("role", choices=("node", "hub"))
@@ -123,7 +132,7 @@ def main(argv=None) -> int:
 
     try:
         if args.command == "setup":
-            print(setup(args.role, args.name, tuple(args.allow)))
+            print(setup(args.role, args.name, tuple(args.allow), args.models_dir))
         elif args.command == "check":
             cfg = config.load()
             print(f"{config.config_path()} is fine (role: {cfg['role']}, node name: {cfg['node']['name']}).")

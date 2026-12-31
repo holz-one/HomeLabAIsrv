@@ -86,3 +86,19 @@ def test_setup_refuses_bad_values(tmp_path, monkeypatch, args):
     monkeypatch.setenv("HOMELAB_AI_CONFIG", str(path))
     assert main(["setup", "--role", "node", *args]) == 2
     assert not path.exists()
+
+
+def test_setup_sets_the_models_folder(tmp_path, monkeypatch):
+    path = tmp_path / "config.yaml"
+    monkeypatch.setenv("HOMELAB_AI_CONFIG", str(path))
+    main(["setup", "--role", "node", "--models-dir", "/data/models"])
+    assert config.load()["node"]["models_dir"] == "/data/models"
+    path.write_text('role: node\nnode:\n  name: "a"\n  key_file: "state/k.json"   # old file, without models_dir\n')
+    main(["setup", "--role", "node", "--models-dir", "/other"])
+    assert config.load()["node"]["models_dir"] == "/other" and config.load()["node"]["key_file"] == "state/k.json"
+    assert main(["setup", "--role", "node", "--models-dir", 'a"b']) == 2
+
+
+def test_example_has_every_ai_setting():
+    example = config.load(config.BASE_DIR / "config.example.yaml")["node"]["ai"]
+    assert set(example) == set(config.DEFAULTS["node"]["ai"])

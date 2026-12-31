@@ -23,6 +23,22 @@ DEFAULTS: dict[str, Any] = {
         "name": "",  # empty = this machine's host name
         "listen": "0.0.0.0:8801",
         "key_file": "state/node_key.json",
+        "models_dir": "models",  # one folder per backend: rv2, rkllm, huggingface
+        "ai": {
+            "backends": "auto",           # auto, or a list from: rv2, rkllm, huggingface, ollama
+            "ollama_url": "",             # empty = Ollama on this machine, if it is installed
+            "ollama_parallel": 1,         # requests Ollama runs at once (its OLLAMA_NUM_PARALLEL)
+            "ollama_num_ctx": 0,          # context length for Ollama's models; 0 = Ollama's own setting
+            "default_context_length": 2048,
+            "default_max_tokens": 256,
+            "default_temperature": 0.7,
+            "repetition_penalty": 1.1,
+            "thinking": False,            # rkllm: whether models that can switch it think, if the request doesn't say
+            "max_queue": 3,               # rkllm: requests that wait or run before others get a 429
+            "idle_unload_seconds": 900,   # rkllm: free the NPU after this long unused; 0 = never
+            "rkllm_library": "/usr/lib/librkllmrt.so",
+            "rknn_library": "/usr/lib/librknnrt.so",
+        },
         "allowed_cidrs": LOCAL_CIDRS,
         "trusted_proxies": LOCAL_CIDRS,  # whose X-Forwarded-For is believed
     },
@@ -75,6 +91,14 @@ def validate(cfg: dict[str, Any]) -> dict[str, Any]:
         parse_listen(cfg[section]["listen"])
         for name in ("allowed_cidrs", "trusted_proxies"):
             _check_cidrs(section, name, cfg[section][name])
+    ai = cfg["node"]["ai"]
+    if not isinstance(ai, dict):
+        raise ConfigError("node.ai must be a mapping")
+    for name in ("default_context_length", "default_max_tokens", "max_queue", "ollama_parallel"):
+        if type(ai.get(name)) is not int or ai[name] < 1:
+            raise ConfigError(f"node.ai.{name} must be a whole number above 0")
+    if not isinstance(ai.get("backends"), (str, list)):
+        raise ConfigError("node.ai.backends must be auto or a list such as [rv2, ollama]")
     if not cfg["node"]["name"]:
         cfg["node"]["name"] = socket.gethostname().split(".")[0]
     return cfg
@@ -94,6 +118,11 @@ def resolve(path: str) -> Path:
     """A path from the settings, relative to the repo folder unless it is absolute."""
     p = Path(path)
     return p if p.is_absolute() else BASE_DIR / p
+
+
+def backend_config(cfg: dict[str, Any]) -> dict[str, Any]:
+    """The settings the model backends read, in the form they were written for."""
+    return {"ai": cfg["node"]["ai"], "storage": {"models_dir": str(resolve(cfg["node"]["models_dir"]))}, "name": cfg["node"]["name"]}
 
 
 def runs(cfg: dict[str, Any], role: str) -> bool:
