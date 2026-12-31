@@ -49,15 +49,19 @@ the vision encoder (`.rknn`) of a vision model next to it. Models made for anoth
 `scripts/hf-dl.sh` downloads a file from Hugging Face. The NPU runs one request at a time; more wait in a queue of
 `max_queue`.
 
-**Orange Pi RV2 (`riscv64`, ONNX).** ONNX Runtime GenAI has no `riscv64` wheel on PyPI; Orange Pi ships one in its
-`ky-ort` package. Give it to the installer:
+**Orange Pi RV2 (`riscv64`, ONNX).** ONNX Runtime has no `riscv64` wheels on PyPI; Orange Pi ships two in its
+`ky-ort` package: `onnxruntime_genai` for chat models, and `ky_ort` (which provides `onnxruntime`) for embedding
+models. Give both to the installer:
 
 ```bash
 sudo ./install.sh --role node --allow 192.168.1.0/24 --start-at-boot \
-     --wheel /path/to/ky-ort/python/onnxruntime_genai-*.whl
+     --wheel /path/to/ky-ort/python/onnxruntime_genai-*.whl --wheel /path/to/ky-ort/python/ky_ort-*.whl
 ```
 
-The installer adds `numpy` and `tokenizers`, which embedding models need. Models go in
+The installer adds `numpy` and `tokenizers`, which embedding models need, if they are missing. PyPI has no `riscv64`
+wheels of them either, so they compile, which takes long and needs Rust for `tokenizers`. If another venv on the board
+has them, `uv` reuses its build when you install the same versions first:
+`uv pip install --python .venv/bin/python numpy==<version> tokenizers==<version>`. Models go in
 `models/rv2/<org>/<model>/` with their `genai_config.json`. `scripts/rv2/convert_model.py` converts a Hugging Face
 model on an `x86_64` Linux PC; `scripts/rv2/chat.py` tries one on the board.
 

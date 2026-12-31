@@ -81,7 +81,9 @@ if [ "$ROLE" != hub ] && [ "$(uname -m)" = riscv64 ]; then
     # and tokenizers needs Rust): only when missing. --wheel can bring ones built before.
     "${VENV}/bin/python" -c "import numpy, tokenizers" 2>/dev/null || pip_install numpy tokenizers
     "${VENV}/bin/python" -c "import onnxruntime_genai" 2>/dev/null \
-        || echo "Note: onnxruntime_genai is missing, so the rv2 backend can't run models. Install Orange Pi's wheel with --wheel."
+        || echo "Note: onnxruntime_genai is missing, so the rv2 backend can't run chat models. Install Orange Pi's wheel with --wheel."
+    "${VENV}/bin/python" -c "import onnxruntime" 2>/dev/null \
+        || echo "Note: onnxruntime is missing, so the rv2 backend can't run embedding models. Install Orange Pi's ky_ort wheel with --wheel."
 fi
 echo "Python packages are installed in ${VENV}."
 
