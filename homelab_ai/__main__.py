@@ -25,7 +25,9 @@ python -m homelab_ai <command>
   hub set-price KIND MODEL --input USD --output USD [--cache-read USD] [--cache-write USD] [--cache-write-1h USD]
                 [--from DATE] [--peak-hours '1-5 01:00-04:00' --peak-factor 2]
   hub usage [--days N]                       requests, tokens and cost per app and model
-  hub new-admin-key NAME                     a key to sign in to the hub's console (/console), shown once
+  hub new-admin-key NAME                     a key to sign in to the hub's console (/console), and the QR code
+                                             for an authenticator app on the phone; both shown once
+  hub new-admin-code ID                      a new QR code for an admin key (a new phone); the old one stops working
   hub admin-keys                             the admin keys, without the keys themselves
   hub revoke-admin-key ID                    the key stops working, and is signed out of the console
   hub batches [--limit N]                    every app's batches: status, requests done and failed
@@ -270,9 +272,19 @@ def hub_command(args) -> int:
         elif args.action == "check-embeddings":
             return _check_embeddings(cfg, conn, db, args)
         elif args.action == "new-admin-key":
-            key, row = db.new_admin_key(conn, args.name)
-            print(f"Admin key for {row['name']}. It is shown only now:\n\n  {key}\n")
-            print(f"Key id {row['id']}. Sign in at {cfg['hub']['public_url'].rstrip('/')}/console with it.")
+            key, secret, row = db.new_admin_key(conn, _master(cfg), args.name)
+            print(f"Admin key for {row['name']}. It is shown only now; keep it in a password manager:\n\n  {key}\n")
+            _show_totp(secret, row["name"])
+            print(f"Key id {row['id']}. At {cfg['hub']['public_url'].rstrip('/')}/console, a browser's first sign-in takes "
+                  "the key and a code from the app; after that, for 30 days, a code is enough.")
+        elif args.action == "new-admin-code":
+            secret = db.new_admin_totp(conn, _master(cfg), args.id)
+            if secret is None:
+                print(f"There is no admin key {args.id} that works", file=sys.stderr)
+                return 1
+            name = conn.execute("SELECT name FROM admin_keys WHERE id = %s", (args.id,)).fetchone()["name"]
+            _show_totp(secret, name)
+            print("The old code in the app stops working now, and every browser needs the admin key again.")
         elif args.action == "admin-keys":
             rows = db.admin_keys(conn)
             if not rows:
@@ -280,7 +292,8 @@ def hub_command(args) -> int:
             for r in rows:
                 state = f"revoked {r['revoked_at']:%Y-%m-%d}" if r["revoked_at"] else "works"
                 seen = f"last signed in {r['last_login_at']:%Y-%m-%d %H:%M}" if r["last_login_at"] else "never signed in"
-                print(f"{r['id']}  {r['name']:<20} made {r['created_at']:%Y-%m-%d}  {seen}  {state}")
+                print(f"{r['id']}  {r['name']:<20} made {r['created_at']:%Y-%m-%d}  {seen}  "
+                      f"{r['browsers']} browser(s) remembered  {state}")
         elif args.action == "revoke-admin-key":
             if not db.revoke_admin_key(conn, args.id):
                 print(f"There is no admin key {args.id} that works", file=sys.stderr)
@@ -320,6 +333,22 @@ def hub_command(args) -> int:
                 print(f"{r['app'][:16]:<16} {r['model'][:28]:<28} {r['requests']:>8} {r['failed']:>6} {r['tokens_in']:>10} "
                       f"{r['tokens_out']:>10} {r['avg_ms'] or 0:>7} {cost}")
     return 0
+
+
+def _show_totp(secret: str, name: str):
+    """The authenticator app's QR code, in the terminal; or the secret to type in, without the qrcode package."""
+    from .hub.totp import uri
+    link = uri(secret, name)
+    print("Scan this with an authenticator app (Google Authenticator, Aegis, 1Password, ...):\n")
+    try:
+        import qrcode
+        code = qrcode.QRCode(border=2)
+        code.add_data(link)
+        code.print_ascii(invert=True)
+    except ImportError:
+        print("  (no QR code: the qrcode package isn't installed)")
+    print(f"\nOr type this secret into the app: {' '.join(secret[i:i + 4] for i in range(0, len(secret), 4))}")
+    print("It is shown only now.\n")
 
 
 def _check_vendor(kind: str, key: str, base_url: str | None) -> str:
@@ -527,6 +556,8 @@ def main(argv=None) -> int:
     q.add_argument("--days", type=int, default=7)
     q = hub.add_parser("new-admin-key")
     q.add_argument("name", help="who it is for")
+    q = hub.add_parser("new-admin-code")
+    q.add_argument("id")
     hub.add_parser("admin-keys")
     q = hub.add_parser("revoke-admin-key")
     q.add_argument("id")

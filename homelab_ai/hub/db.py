@@ -10,7 +10,9 @@ The hub's PostgreSQL database: its schema, and what the hub and its commands kee
   request_bodies  prompts and replies, only for app keys whose keep_bodies is "full"
   files           files apps upload for batches, and the batches' output files
   batches, batch_items   batches of requests (OpenAI's Batch API), and their requests until the output is made
-  admin_keys, console_sessions, console_log   who may sign in to the console, who is signed in, and what they changed
+  admin_keys, console_devices, console_sessions, console_log
+                  who may sign in to the console (a key and an authenticator app), the browsers they used, who is
+                  signed in, and what they changed
 
 The schema is made, and brought up to date, when the hub starts or `python -m homelab_ai hub init` runs.
 """
@@ -210,9 +212,21 @@ MIGRATIONS = [
         id          text PRIMARY KEY,
         name        text NOT NULL,
         hash        text NOT NULL,
+        totp_enc    bytea NOT NULL,                    -- the authenticator app's secret: pgp_sym_encrypt(it, master key)
+        totp_step   bigint,                            -- the last code used, which can't be used again
         created_at  timestamptz NOT NULL DEFAULT now(),
         last_login_at timestamptz,
         revoked_at  timestamptz
+    );
+
+    CREATE TABLE console_devices (                     -- browsers that signed in with the admin key: then a code is enough
+        hash        text PRIMARY KEY,                  -- SHA-256 of the browser's cookie
+        admin_key_id text NOT NULL REFERENCES admin_keys (id) ON DELETE CASCADE,
+        browser     text,                              -- its User-Agent, to tell them apart
+        created_at  timestamptz NOT NULL DEFAULT now(),
+        last_used_at timestamptz NOT NULL DEFAULT now(),
+        expires_at  timestamptz NOT NULL,
+        client_ip   inet
     );
 
     CREATE TABLE console_sessions (
@@ -348,26 +362,44 @@ def revoke_app_key(conn, key_id: str) -> bool:
 
 
 # -- Admin keys, for the console ------------------------------------------------------
-def new_admin_key(conn, name: str) -> tuple[str, dict[str, Any]]:
-    """Makes an admin key. Returns the key, which is shown once, and its row."""
-    if not name.strip():
-        raise ValueError("An admin key needs a name, such as the person's")
+def new_admin_key(conn, master: str, name: str) -> tuple[str, str, dict[str, Any]]:
+    """Makes an admin key and its authenticator secret. Returns both, which are shown once, and its row."""
+    from .totp import new_secret
+    if not name.strip() or any(c in name for c in ":/?#"):
+        raise ValueError("An admin key needs a name, such as the person's, without : / ? or #")
     key, record = keys.new_key("admin")
-    row = conn.execute("INSERT INTO admin_keys (id, name, hash) VALUES (%s, %s, %s) RETURNING *",
-                       (record["id"], name.strip(), record["hash"])).fetchone()
-    return key, row
+    secret = new_secret()
+    row = conn.execute("INSERT INTO admin_keys (id, name, hash, totp_enc) VALUES (%s, %s, %s, pgp_sym_encrypt(%s, %s)) "
+                       "RETURNING id, name, created_at", (record["id"], name.strip(), record["hash"], secret, master)).fetchone()
+    return key, secret, row
+
+
+def new_admin_totp(conn, master: str, key_id: str) -> str | None:
+    """A new authenticator secret for an admin key (a new phone): the old one stops working, and so do its browsers."""
+    from .totp import new_secret
+    secret = new_secret()
+    with conn.transaction():
+        if conn.execute("UPDATE admin_keys SET totp_enc = pgp_sym_encrypt(%s, %s), totp_step = NULL "
+                        "WHERE id = %s AND revoked_at IS NULL", (secret, master, key_id)).rowcount != 1:
+            return None
+        conn.execute("DELETE FROM console_devices WHERE admin_key_id = %s", (key_id,))
+        conn.execute("DELETE FROM console_sessions WHERE admin_key_id = %s", (key_id,))
+    return secret
 
 
 def admin_keys(conn) -> list[dict[str, Any]]:
-    return conn.execute("SELECT id, name, created_at, last_login_at, revoked_at FROM admin_keys ORDER BY created_at").fetchall()
+    return conn.execute(
+        "SELECT id, name, created_at, last_login_at, revoked_at, (SELECT count(*) FROM console_devices d "
+        "WHERE d.admin_key_id = a.id AND d.expires_at > now()) AS browsers FROM admin_keys a ORDER BY created_at").fetchall()
 
 
 def revoke_admin_key(conn, key_id: str) -> bool:
-    """Revokes the key, and signs it out of the console."""
+    """Revokes the key, signs it out of the console, and forgets its browsers."""
     with conn.transaction():
         done = conn.execute("UPDATE admin_keys SET revoked_at = now() WHERE id = %s AND revoked_at IS NULL",
                             (key_id,)).rowcount == 1
         conn.execute("DELETE FROM console_sessions WHERE admin_key_id = %s", (key_id,))
+        conn.execute("DELETE FROM console_devices WHERE admin_key_id = %s", (key_id,))
     return done
 
 

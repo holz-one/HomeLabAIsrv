@@ -99,11 +99,15 @@ def create_app(cfg: dict[str, Any] | None = None, get_cfg: Callable[[], dict[str
     prices = Prices()
     queue = Queue(hub_cfg()["max_waiting"])
 
-    def load_nodes():
+    def master_key() -> str:
         if master["key"] is None:
             master["key"] = db.master_key(config.resolve(hub_cfg()["master_key_file"]))
+        return master["key"]
+
+    def load_nodes():
+        key = master_key()
         def both(conn):
-            return db.nodes(conn, master["key"]), db.vendors(conn, master["key"])
+            return db.nodes(conn, key), db.vendors(conn, key)
         found, accounts = database.run(both)
         vendor_way.update([Account(a["name"], a["kind"], a["base_url"], a["max_parallel"]) for a in accounts if a["enabled"]])
         return [*found, *({"name": a["name"], "url": url_of(a["name"]), "key": a["key"], "priority": 0,
@@ -242,7 +246,7 @@ def create_app(cfg: dict[str, Any] | None = None, get_cfg: Callable[[], dict[str
         Route("/v1/completions", completions, methods=["POST"]),
         Route("/v1/embeddings", embeddings, methods=["POST"]),
         *batches.routes(store, runner, hub_cfg),
-        *console.routes(parts, database.run, hub_cfg),
+        *console.routes(parts, database.run, hub_cfg, master_key),
         *ollama.routes(forwarder, registry, client_ip),
     ], lifespan=lifespan)
     guarded = Guard(app, hub_cfg, app_keys.accepts, own_login=("/console",))

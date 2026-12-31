@@ -1,8 +1,9 @@
 """
 The hub's console, at /console: usage and costs, the nodes and vendors, app keys, prices and batches, in a browser.
 
-Signing in takes an admin key (hladm_..., made with `hub new-admin-key`): it gives the browser a session cookie for
-SESSION_HOURS. Sessions are kept in the database (console_sessions), so a restart of the hub doesn't sign anyone out;
+Signing in takes a code from an authenticator app, and on a browser that isn't remembered the admin key too (hladm_...,
+made with `hub new-admin-key`, which also sets up the app). The admin key makes the browser remembered for DEVICE_DAYS,
+so that then a code is enough. Signing in gives the browser a session cookie for SESSION_HOURS. Sessions are kept in the database (console_sessions), so a restart of the hub doesn't sign anyone out;
 revoking the admin key signs it out at once. Every change made here is written to console_log.
 
 Nodes' and vendors' own keys are never typed in here: those stay `hub add-node` and `hub add-vendor` in a terminal.
@@ -33,15 +34,19 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 from starlette.routing import Route
 
 from .. import VERSION, keys
-from . import db
+from . import db, totp
 from .batches import Store
 
 logger = logging.getLogger("homelab_ai.hub")
 
 COOKIE = "hub_console"
 SESSION_HOURS = 12
+DEVICE_COOKIE = "hub_console_browser"
+DEVICE_DAYS = 30       # a browser that signed in with the admin key needs only a code for this long
 LOGIN_TRIES = 10       # failed sign-ins from one address in LOGIN_PERIOD, then it waits
 LOGIN_PERIOD = 300
+CODE_TRIES = 5         # wrong codes for one admin key in CODE_PERIOD, then it waits
+CODE_PERIOD = 900
 PAGES = Path(__file__).with_name("console_pages")
 HEADERS = {  # nothing from elsewhere, no frames, nothing kept by the browser's cache
     "Content-Security-Policy": "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; "
@@ -182,12 +187,15 @@ def key_limits(form) -> dict[str, Any]:
 
 
 # -- The addresses -------------------------------------------------------------------------------
-def routes(hub: Any, run: Callable[[Callable[[Any], Any]], Any], settings: Callable[[], dict[str, Any]]) -> list:
+def routes(hub: Any, run: Callable[[Callable[[Any], Any]], Any], settings: Callable[[], dict[str, Any]],
+           master: Callable[[], str]) -> list:
     """
     hub: the hub's parts (registry, queue, keys, runner, batches, refresh_keys).
     run(work): runs work(conn) on the hub's database, in the calling thread.
+    master(): the hub's master key, which decrypts the admins' authenticator secrets.
     """
-    failures: dict[str, collections.deque] = collections.defaultdict(collections.deque)
+    failures: dict[str, collections.deque] = collections.defaultdict(collections.deque)        # by address
+    code_failures: dict[str, collections.deque] = collections.defaultdict(collections.deque)   # by admin key
 
     async def query(work):
         return await asyncio.to_thread(run, work)
@@ -266,54 +274,126 @@ def routes(hub: Any, run: Callable[[Callable[[Any], Any]], Any], settings: Calla
         asyncio.get_running_loop().create_task(hub.registry.refresh())  # asks the nodes: may take a few seconds
 
     # -- Signing in and out ------------------------------------------------------------
+    async def device_of(request: Request) -> dict | None:
+        """The admin whose browser this is, if it signed in with the admin key in the last DEVICE_DAYS."""
+        token = request.cookies.get(DEVICE_COOKIE)
+        if not token or len(token) > 100:
+            return None
+        return await query(lambda c: c.execute(
+            "SELECT a.id, a.name FROM console_devices d JOIN admin_keys a ON a.id = d.admin_key_id "
+            "WHERE d.hash = %s AND d.expires_at > now() AND a.revoked_at IS NULL", (_hash(token),)).fetchone())
+
+    def admin_with_secret(key_id: str) -> dict | None:
+        return run(lambda c: c.execute(
+            "SELECT id, name, hash, totp_step, pgp_sym_decrypt(totp_enc, %s) AS totp FROM admin_keys "
+            "WHERE id = %s AND revoked_at IS NULL", (master(), key_id)).fetchone())
+
+    def too_many(tries: collections.deque, most: int, period: float) -> bool:
+        now = time.monotonic()
+        while tries and now - tries[0] > period:
+            tries.popleft()
+        return len(tries) >= most
+
     async def login(request: Request):
+        device = await device_of(request)
+        with_key = not device or request.query_params.get("key") == "1"
+        nxt = request.query_params.get("next", "")
         if request.method == "GET":
             if await signed_in(request):
                 return RedirectResponse("/console/", 303, headers=HEADERS)
-            return page(request, "login.html", None, next=request.query_params.get("next", ""))
+            return page(request, "login.html", None, device=device, with_key=with_key, next=nxt)
+        form = await request.form(max_files=0, max_fields=6)
+        nxt = str(form.get("next") or "")
         ip = peer(request) or "-"
-        tries, now = failures[ip], time.monotonic()
-        while tries and now - tries[0] > LOGIN_PERIOD:
-            tries.popleft()
-        if len(tries) >= LOGIN_TRIES:
-            return page(request, "login.html", None, 429, problem="Too many tries: wait a few minutes", next="")
-        form = await request.form(max_files=0, max_fields=5)
-        key = str(form.get("key") or "").strip()
-        key_id = keys.key_id(key)
-        row = None
-        if key_id and key.startswith(keys.PREFIXES["admin"] + "_"):
-            row = await query(lambda c: c.execute("SELECT id, name, hash FROM admin_keys WHERE id = %s AND revoked_at IS NULL",
-                                                  (key_id,)).fetchone())
-        if row is None or not hmac.compare_digest(keys._hash(key), row["hash"]):
-            tries.append(now)
-            logger.warning(f"Console: a sign-in from {ip} failed")
-            problem = ("That is an app key; the console takes an admin key (hladm_..., from `hub new-admin-key`)"
-                       if key.startswith(keys.PREFIXES["app"] + "_") else "That key doesn't open the console")
-            return page(request, "login.html", None, 401, problem=problem, next=str(form.get("next") or ""))
-        session = secrets.token_urlsafe(32)
 
-        def start(c):
+        def refuse(problem: str, status: int = 401):
+            return page(request, "login.html", None, status, problem=problem, device=device,
+                        with_key=bool(form.get("key")) or not device, next=nxt)
+
+        if too_many(failures[ip], LOGIN_TRIES, LOGIN_PERIOD):
+            return refuse("Too many tries: wait a few minutes", 429)
+        key = str(form.get("key") or "").strip()
+        if key:
+            key_id = keys.key_id(key)
+            row = await asyncio.to_thread(admin_with_secret, key_id) \
+                if key_id and key.startswith(keys.PREFIXES["admin"] + "_") else None
+            if row is None or not hmac.compare_digest(keys._hash(key), row["hash"]):
+                failures[ip].append(time.monotonic())
+                logger.warning(f"Console: a sign-in from {ip} failed (key)")
+                return refuse("That is an app key; the console takes an admin key (hladm_..., from `hub new-admin-key`)"
+                              if key.startswith(keys.PREFIXES["app"] + "_") else "That key doesn't open the console")
+        elif device:
+            row = await asyncio.to_thread(admin_with_secret, device["id"])
+            if row is None:
+                return refuse("This browser's admin key was revoked")
+        else:
+            return refuse("This browser isn't remembered: type the admin key too")
+        if too_many(code_failures[row["id"]], CODE_TRIES, CODE_PERIOD):
+            return refuse(f"Too many wrong codes for {row['name']}: wait a few minutes", 429)
+        step = totp.verify(row["totp"], str(form.get("code") or ""), row["totp_step"])
+        used = step is not None and await query(lambda c: c.execute(
+            "UPDATE admin_keys SET totp_step = %s, last_login_at = now() WHERE id = %s AND (totp_step IS NULL OR totp_step < %s)",
+            (step, row["id"], step)).rowcount == 1)
+        if not used:
+            failures[ip].append(time.monotonic())
+            code_failures[row["id"]].append(time.monotonic())
+            logger.warning(f"Console: a sign-in from {ip} as {row['name']} failed (code)")
+            return refuse("That code isn't right, or was used already: wait for the next one")
+        session = secrets.token_urlsafe(32)
+        remember = bool(key) and form.get("remember") == "on"
+        browser = secrets.token_urlsafe(32) if remember else None
+
+        def begin(c):
             with c.transaction():
                 c.execute("DELETE FROM console_sessions WHERE expires_at < now()")
+                c.execute("DELETE FROM console_devices WHERE expires_at < now()")
                 c.execute("INSERT INTO console_sessions (hash, admin_key_id, expires_at, client_ip) "
-                          "VALUES (%s, %s, now() + make_interval(hours => %s), %s)", (_hash(session), row["id"], SESSION_HOURS, peer(request)))
-                c.execute("UPDATE admin_keys SET last_login_at = now() WHERE id = %s", (row["id"],))
-        await query(start)
-        await log(request, row, "signed in")
-        to = str(form.get("next") or "")
-        to = to if to.startswith("/console/") and "//" not in to else "/console/"
+                          "VALUES (%s, %s, now() + make_interval(hours => %s), %s)",
+                          (_hash(session), row["id"], SESSION_HOURS, peer(request)))
+                if browser:
+                    c.execute("INSERT INTO console_devices (hash, admin_key_id, browser, expires_at, client_ip) "
+                              "VALUES (%s, %s, %s, now() + make_interval(days => %s), %s)",
+                              (_hash(browser), row["id"], request.headers.get("user-agent", "")[:300], DEVICE_DAYS, peer(request)))
+                elif not key:
+                    c.execute("UPDATE console_devices SET last_used_at = now() WHERE hash = %s",
+                              (_hash(request.cookies.get(DEVICE_COOKIE, "")),))
+        await query(begin)
+        how = "with the admin key and a code" + (", and remembered this browser" if browser else "") if key \
+            else "with a code, on a remembered browser"
+        await log(request, row, "signed in", how=how)
+        to = nxt if nxt.startswith("/console/") and "//" not in nxt else "/console/"
         response = RedirectResponse(to, 303, headers=HEADERS)
+        secure = https(request)
         response.set_cookie(COOKIE, session, max_age=SESSION_HOURS * 3600, path="/console", httponly=True,
-                            samesite="strict", secure=https(request))
+                            samesite="strict", secure=secure)
+        if browser:
+            response.set_cookie(DEVICE_COOKIE, browser, max_age=DEVICE_DAYS * 86400, path="/console", httponly=True,
+                                samesite="strict", secure=secure)
         return response
 
     async def logout(request: Request, admin, form):
         token = request.cookies.get(COOKIE, "")
         await query(lambda c: c.execute("DELETE FROM console_sessions WHERE hash = %s", (_hash(token),)))
-        await log(request, admin, "signed out")
-        response = back("/console/login", said="Signed out")
+        forget = form.get("forget") == "on"
+        if forget:
+            await query(lambda c: c.execute("DELETE FROM console_devices WHERE hash = %s",
+                                            (_hash(request.cookies.get(DEVICE_COOKIE, "")),)))
+        await log(request, admin, "signed out" + (" and forgot this browser" if forget else ""))
+        response = back("/console/login", said="Signed out" + (", and this browser is forgotten" if forget else ""))
         response.delete_cookie(COOKIE, path="/console")
+        if forget:
+            response.delete_cookie(DEVICE_COOKIE, path="/console")
         return response
+
+    async def forget_browser(request: Request, admin, form):
+        prefix = str(form.get("id") or "")
+        if len(prefix) != 12 or not all(ch in "0123456789abcdef" for ch in prefix):
+            raise FormError("Which browser?")
+        gone = await query(lambda c: c.execute("DELETE FROM console_devices WHERE left(hash, 12) = %s", (prefix,)).rowcount)
+        if not gone:
+            raise FormError("That browser was forgotten already")
+        await log(request, admin, "forgot a browser", id=prefix)
+        return back("/console/log", said="That browser needs the admin key again")
 
     # -- Pages ------------------------------------------------------------------------------
     async def home(request: Request, admin, form):
@@ -427,7 +507,11 @@ def routes(hub: Any, run: Callable[[Callable[[Any], Any]], Any], settings: Calla
     async def history(request: Request, admin, form):
         rows = await query(lambda c: c.execute("SELECT * FROM console_log ORDER BY id DESC LIMIT 200").fetchall())
         admins = await query(db.admin_keys)
-        return page(request, "log.html", admin, rows=rows, admins=admins)
+        browsers = await query(lambda c: c.execute(
+            "SELECT left(d.hash, 12) AS id, a.name, d.browser, d.created_at, d.last_used_at, d.expires_at, d.client_ip, "
+            "d.hash = %s AS this FROM console_devices d JOIN admin_keys a ON a.id = d.admin_key_id "
+            "WHERE d.expires_at > now() ORDER BY d.last_used_at DESC", (_hash(request.cookies.get(DEVICE_COOKIE, "")),)).fetchall())
+        return page(request, "log.html", admin, rows=rows, admins=admins, browsers=browsers)
 
     async def style(request: Request):
         return Response((PAGES / "console.css").read_bytes(), media_type="text/css",
@@ -449,4 +533,5 @@ def routes(hub: Any, run: Callable[[Callable[[Any], Any]], Any], settings: Calla
         Route("/console/prices", guarded(prices), methods=both),
         Route("/console/batches", guarded(batch_page), methods=both),
         Route("/console/log", guarded(history)),
+        Route("/console/browsers", guarded(forget_browser), methods=["POST"]),
     ]

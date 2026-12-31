@@ -1,22 +1,36 @@
-"""The hub's console: signing in with an admin key, its pages, and the changes made from them."""
+"""The hub's console: signing in with an admin key and an authenticator app, its pages, and the changes made from them."""
 
+import base64
 import re
+import time
 
 from hubkit import model
 
-from homelab_ai.hub import db
+from homelab_ai.hub import db, totp
 
 CHAT = model("Qwen3-1.7B", backend="rkllm", capabilities=["completion"], aliases=["qwen3-1.7b"])
 
 
+class Admin:
+    def __init__(self, lab, key, secret, key_id):
+        self.lab, self.key, self.secret, self.id = lab, key, secret, key_id
+
+    def code(self, fresh=True):
+        """The code the phone shows now. fresh: let it be used again (a test signs in more often than every 30 s)."""
+        if fresh:
+            with self.lab.conn() as conn:
+                conn.execute("UPDATE admin_keys SET totp_step = NULL WHERE id = %s", (self.id,))
+        return totp.code(self.secret, int(time.time() // totp.STEP))
+
+
 def admin_key(lab, name="sam"):
     with lab.conn() as conn:
-        key, _ = db.new_admin_key(conn, name)
-    return key
+        key, secret, row = db.new_admin_key(conn, lab.master, name)
+    return Admin(lab, key, secret, row["id"])
 
 
-def sign_in(c, key):
-    r = c.post("/console/login", data={"key": key}, follow_redirects=False)
+def sign_in(c, admin, **extra):
+    r = c.post("/console/login", data={"key": admin.key, "code": admin.code(), **extra}, follow_redirects=False)
     assert r.status_code == 303, r.text
     return r
 
@@ -25,8 +39,19 @@ def token(c, path="/console/keys"):
     return re.search(r'name="token" value="([0-9a-f]{32})"', c.get(path).text).group(1)
 
 
+def test_one_time_codes():
+    secret = base64.b32encode(b"12345678901234567890").decode()  # RFC 6238's test secret
+    assert totp.code(secret, 59 // 30) == "287082" and totp.code(secret, 1111111109 // 30) == "081804"
+    assert totp.verify(secret, "287 082", now=59) == 1
+    assert totp.verify(secret, "287082", now=59 + 30) == 1      # a step late still counts
+    assert totp.verify(secret, "287082", now=59 + 90) is None   # three steps late doesn't
+    assert totp.verify(secret, "287082", after_step=1, now=59) is None  # used already
+    assert totp.verify(secret, "28708", now=59) is None
+    assert totp.uri(secret, "sam").startswith("otpauth://totp/HomeLabAIsrv%20hub:sam?secret=")
+
+
 def test_signing_in(lab):
-    key = admin_key(lab)
+    admin = admin_key(lab)
     app = lab.app_key()
     with lab.running() as c:
         r = c.get("/console/nodes", follow_redirects=False)
@@ -34,16 +59,26 @@ def test_signing_in(lab):
         page = c.get("/console/login")
         assert page.status_code == 200 and "default-src 'none'" in page.headers["content-security-policy"]
         assert page.headers["x-frame-options"] == "DENY" and page.headers["cache-control"] == "no-store"
-        assert c.post("/console/login", data={"key": "hladm_12345678_" + "x" * 43}).status_code == 401
-        refused = c.post("/console/login", data={"key": app})
+        assert 'name="key"' in page.text and 'name="code"' in page.text
+        assert c.post("/console/login", data={"key": "hladm_12345678_" + "x" * 43, "code": "123456"}).status_code == 401
+        refused = c.post("/console/login", data={"key": app, "code": "123456"})
         assert refused.status_code == 401 and "app key" in refused.text
-        r = c.post("/console/login", data={"key": key, "next": "/console/usage"}, follow_redirects=False)
+        assert c.post("/console/login", data={"code": admin.code()}).status_code == 401  # a code alone, on a new browser
+        wrong = c.post("/console/login", data={"key": admin.key, "code": "000000" if admin.code() != "000000" else "111111"})
+        assert wrong.status_code == 401 and "code" in wrong.text
+        r = c.post("/console/login", data={"key": admin.key, "code": admin.code(), "next": "/console/usage"},
+                   follow_redirects=False)
         assert r.status_code == 303 and r.headers["location"] == "/console/usage"
-        cookie = r.headers["set-cookie"].lower()
+        cookies = {h.split("=", 1)[0]: h.lower() for h in r.headers.get_list("set-cookie")}
+        assert set(cookies) == {"hub_console"}  # not remembered: the box wasn't sent
+        cookie = cookies["hub_console"]
         assert "httponly" in cookie and "samesite=strict" in cookie and "path=/console" in cookie
         assert "secure" not in cookie  # plain http here; over https (or Caddy's X-Forwarded-Proto) it is Secure
-        assert key not in r.headers["set-cookie"]  # the cookie is a session, not the key
-        r = c.post("/console/login", data={"key": key, "next": "//elsewhere.example/x"}, follow_redirects=False)
+        assert admin.key.lower() not in cookie  # the cookie is a session, not the key
+        replay = c.post("/console/login", data={"key": admin.key, "code": admin.code(fresh=False)})
+        assert replay.status_code == 401 and "used already" in replay.text  # a code works once
+        r = c.post("/console/login", data={"key": admin.key, "code": admin.code(), "next": "//elsewhere.example/x"},
+                   follow_redirects=False)
         assert r.headers["location"] == "/console/"
         for path in ("/console/", "/console/usage?days=30", "/console/nodes", "/console/keys", "/console/prices",
                      "/console/batches", "/console/log"):
@@ -55,17 +90,63 @@ def test_signing_in(lab):
         assert c.get("/console/", follow_redirects=False).status_code == 303
     with lab.conn() as conn:
         assert [r["action"] for r in conn.execute("SELECT action FROM console_log ORDER BY id")] == ["signed in", "signed in", "signed out"]
+        stored = conn.execute("SELECT totp_enc FROM admin_keys").fetchone()["totp_enc"]
+        assert admin.secret.encode() not in bytes(stored)  # encrypted with the master key
+
+
+def test_a_remembered_browser_needs_only_a_code(lab):
+    admin = admin_key(lab)
+    with lab.running() as c:
+        r = sign_in(c, admin, remember="on")
+        browser = [h for h in r.headers.get_list("set-cookie") if h.startswith("hub_console_browser=")]
+        assert browser and "max-age=2592000" in browser[0].lower() and "httponly" in browser[0].lower()
+        c.post("/console/logout", data={"token": token(c)})
+        page = c.get("/console/login").text
+        assert "As <strong>sam</strong>" in page and 'name="key"' not in page
+        assert c.post("/console/login", data={"code": admin.code()}, follow_redirects=False).status_code == 303
+        log = c.get("/console/log").text
+        assert "with a code, on a remembered browser" in log and "(this one)" in log
+        browser_id = re.search(r'name="id" value="([0-9a-f]{12})"', log).group(1)
+        c.post("/console/browsers", data={"token": token(c), "id": browser_id})
+        c.post("/console/logout", data={"token": token(c)})
+        assert c.post("/console/login", data={"code": admin.code()}).status_code == 401  # forgotten: the key again
+        sign_in(c, admin, remember="on")
+        c.post("/console/logout", data={"token": token(c), "forget": "on"})
+        assert 'name="key"' in c.get("/console/login").text
+
+
+def test_wrong_codes_for_an_admin_wait(lab):
+    admin = admin_key(lab)
+    with lab.running() as c:
+        right = admin.code()
+        wrong = "000000" if right != "000000" else "111111"
+        for _ in range(5):
+            assert c.post("/console/login", data={"key": admin.key, "code": wrong}).status_code == 401
+        assert c.post("/console/login", data={"key": admin.key, "code": right}).status_code == 429
+
+
+def test_a_new_phone(lab):
+    admin = admin_key(lab)
+    with lab.running() as c:
+        sign_in(c, admin, remember="on")
+        with lab.conn() as conn:
+            secret = db.new_admin_totp(conn, lab.master, admin.id)
+        assert c.get("/console/", follow_redirects=False).status_code == 303  # signed out, and the browser forgotten
+        assert c.post("/console/login", data={"key": admin.key, "code": admin.code()}).status_code == 401  # the old phone
+        admin.secret = secret
+        sign_in(c, admin)
 
 
 def test_revoking_an_admin_key_signs_it_out(lab):
-    key = admin_key(lab)
+    admin = admin_key(lab)
     with lab.running() as c:
-        sign_in(c, key)
+        sign_in(c, admin, remember="on")
         assert c.get("/console/").status_code == 200
         with lab.conn() as conn:
-            assert db.revoke_admin_key(conn, db.admin_keys(conn)[0]["id"])
+            assert db.revoke_admin_key(conn, admin.id)
+            assert conn.execute("SELECT count(*) AS n FROM console_devices").fetchone()["n"] == 0
         assert c.get("/console/", follow_redirects=False).status_code == 303
-        assert c.post("/console/login", data={"key": key}).status_code == 401
+        assert c.post("/console/login", data={"key": admin.key, "code": admin.code()}).status_code == 401
 
 
 def test_too_many_wrong_keys_wait(lab):
@@ -76,10 +157,10 @@ def test_too_many_wrong_keys_wait(lab):
 
 
 def test_forms_need_the_sessions_token(lab):
-    key = admin_key(lab)
+    admin = admin_key(lab)
     lab.add_node("npu", [CHAT])
     with lab.running() as c:
-        sign_in(c, key)
+        sign_in(c, admin)
         assert c.post("/console/nodes", data={"name": "npu", "do": "disable"}).status_code == 403
         assert c.post("/console/nodes", data={"name": "npu", "do": "disable", "token": "0" * 32}).status_code == 403
         assert c.post("/console/nodes", data={"name": "npu", "do": "disable", "token": token(c)},
@@ -95,10 +176,10 @@ def test_the_network_check_still_applies(lab):
 
 
 def test_app_keys_from_the_console(lab):
-    key = admin_key(lab)
+    admin = admin_key(lab)
     lab.add_node("npu", [CHAT])
     with lab.running() as c:
-        sign_in(c, key)
+        sign_in(c, admin)
         made = c.post("/console/keys", data={"token": token(c), "do": "new", "name": "notes", "models": "local/*, claude/*",
                                              "priority": "interactive", "rpm": "30", "usd_per_day": "2.50", "keep_bodies": "none"})
         assert made.status_code == 200
@@ -129,12 +210,12 @@ def test_app_keys_from_the_console(lab):
 
 
 def test_nodes_vendors_prices_and_batches_from_the_console(lab):
-    key = admin_key(lab)
+    admin = admin_key(lab)
     lab.add_node("npu", [CHAT])
     lab.add_vendor("claude", "anthropic")
     app = lab.app_key()
     with lab.running() as c:
-        sign_in(c, key)
+        sign_in(c, admin)
         page = c.get("/console/nodes").text
         assert "npu" in page and "claude" in page and "sk-ant-test-key" not in page and "...-key" in page
         c.post("/console/nodes", data={"token": token(c), "name": "npu", "do": "save", "priority": "7"})
@@ -176,11 +257,16 @@ def test_admin_key_commands(lab, monkeypatch, capsys):
     out = capsys.readouterr().out
     key = re.search(r"hladm_[0-9a-f]{8}_\S+", out).group(0)
     key_id = key.split("_")[1]
+    secret = re.search(r"type this secret into the app: ([A-Z2-7 ]+)", out).group(1).replace(" ", "")
+    assert "█" in out or "▀" in out or "▄" in out  # the QR code
+    admin = Admin(lab, key, secret, key_id)
     assert main(["hub", "admin-keys"]) == 0
     listed = capsys.readouterr().out
     assert key_id in listed and "never signed in" in listed and key not in listed
     with lab.running() as c:
-        sign_in(c, key)
-        assert main(["hub", "revoke-admin-key", key_id]) == 0
+        sign_in(c, admin)
+        assert main(["hub", "new-admin-code", key_id]) == 0
+        assert "stops working" in capsys.readouterr().out
         assert c.get("/console/", follow_redirects=False).status_code == 303
+        assert main(["hub", "revoke-admin-key", key_id]) == 0
     assert main(["hub", "revoke-admin-key", key_id]) == 1
