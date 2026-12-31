@@ -53,5 +53,11 @@ Relative paths are relative to the repo folder.
 | `public_url` | `https://ai.example.com` | The address apps use |
 | `allowed_cidrs` | `127.0.0.1/32`, `::1/128` | Who may connect at all; add your lab network as for the node |
 | `trusted_proxies` | `127.0.0.1/32`, `::1/128` | Proxies whose `X-Forwarded-For` header is believed, such as Caddy on the same machine |
+| `database` | `postgresql:///homelab_ai` | PostgreSQL. The default is on this machine, over its socket as the service's user; the installer makes it |
+| `master_key_file` | `/etc/homelab-ai/hub_master.key` | Encrypts the nodes' keys in the database. Kept outside the repo; `install.sh` makes it (root, readable by the service's group). Keep a copy |
+| `ca_file` | empty | CA certificate for nodes at `https://` addresses, such as your lab's own CA; empty = the system's |
+| `node_check_seconds` | `10` | How often the hub asks each node how it is and which models it has |
+| `queue_timeout_seconds` | `120` | A request that waits longer than this for a free node gets `429` |
+| `max_waiting` | `100` | Requests that may wait at once; more get `429` at once |
 
-Settings for the database, vendors and the queue come with later phases ([plan](PLAN.md)).
+See [the hub](hub.md). Settings for vendors come in phase 5 ([plan](PLAN.md)).

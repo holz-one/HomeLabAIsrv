@@ -17,9 +17,9 @@ apps ──► ai.example.com (hub) ──┬─► npu-node.ai.example.com     
 
 ## Status
 
-Early: phase 3 of 9 ([plan](docs/PLAN.md)). Nodes run models: chat, completions and embeddings in OpenAI's format, on
-the Rockchip NPU, the RV2's ONNX runtime and Ollama. The hub answers `/health` only; app keys, the queue and vendors
-come next.
+Early: phase 4 of 9 ([plan](docs/PLAN.md)). Nodes run models: chat, completions and embeddings in OpenAI's format, on
+the Rockchip NPU, the RV2's ONNX runtime and Ollama. The hub takes apps' requests with app keys, in OpenAI's API or
+Ollama's, queues them for the nodes, and records each one in PostgreSQL. Vendors come next.
 
 ## Hardware
 
@@ -46,7 +46,13 @@ curl http://127.0.0.1:8801/health
 ```
 
 `--allow` is your lab network; without it only the machine itself can connect. The installer shows the node's key
-once: keep it for the hub.
+once: keep it for the hub. The hub needs PostgreSQL. Then, on the hub:
+
+```bash
+.venv/bin/python -m homelab_ai hub add-node npu-node http://192.168.1.12:8801   # asks for the node's key
+.venv/bin/python -m homelab_ai app new notes                                    # an app key, shown once
+curl -H "Authorization: Bearer hla_..." http://127.0.0.1:8800/v1/models
+```
 
 ## Documentation
 
@@ -55,6 +61,7 @@ once: keep it for the hub.
 | [Installation](docs/installation.md) | Roles, `install.sh` options, services, updating and removing |
 | [Configuration](docs/configuration.md) | Every setting in `config.yaml` |
 | [Keys and access](docs/keys.md) | Node and app keys, networks, how requests are checked |
+| [The hub](docs/hub.md) | Its database, adding nodes, app keys, model names, the queue, usage records |
 | [API](docs/api.md) | The addresses a node and the hub answer |
 | [Development](docs/development.md) | Code layout, tests, CI |
 | [Plan](docs/PLAN.md) | The design, decisions and phases |

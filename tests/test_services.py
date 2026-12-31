@@ -51,7 +51,7 @@ def test_new_node_key_works_without_a_restart(node, node_key, cfg):
     assert client.get("/v1/models", headers=auth(new)).status_code == 200
 
 
-def test_hub_health_and_nothing_else_yet(hub, node_key):
+def test_hub_health_needs_no_key_but_the_rest_an_app_key(hub, node_key):
     r = hub().get("/health")
     assert r.status_code == 200 and r.json()["role"] == "hub"
     assert hub().get("/v1/models", headers=auth(node_key)).status_code == 401

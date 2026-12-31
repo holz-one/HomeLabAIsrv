@@ -80,3 +80,22 @@ def make_node(tmp_path):
     yield make
     for n in made:
         n.engine.unload_all()
+
+
+# -- The hub -------------------------------------------------------------------------
+@pytest.fixture(scope="session")
+def postgres():
+    from hubkit import Postgres
+    server = Postgres()
+    yield server
+    server.stop()
+
+
+@pytest.fixture
+def lab(tmp_path, postgres):
+    """A hub with a database of its own, ready for fake nodes and app keys (tests/hubkit.py)."""
+    from hubkit import Lab
+    cfg = make_cfg(tmp_path)
+    cfg["hub"].update(database=postgres.new_database(), master_key_file=str(tmp_path / "state" / "hub_master.key"),
+                      node_check_seconds=3600, queue_timeout_seconds=5)
+    return Lab(cfg, cfg["hub"]["database"])

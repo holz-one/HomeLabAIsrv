@@ -16,5 +16,7 @@ jobs:
         run: pip install -r requirements-dev.txt
       - name: Lint
         run: ruff check .
+      - name: PostgreSQL, for the hub's tests
+        run: ls /usr/lib/postgresql/*/bin/initdb || (sudo apt-get update -q && sudo apt-get install -yq postgresql)
       - name: Test
         run: pytest -q

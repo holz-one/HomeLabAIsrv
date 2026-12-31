@@ -94,14 +94,45 @@ if [ "$ROLE" != hub ]; then
     as_user "${VENV}/bin/python" -m homelab_ai node init
 fi
 
+# -- The hub's database ------------------------------------------------------------
+if [ "$ROLE" != node ]; then
+    DATABASE="$(as_user "${VENV}/bin/python" -c "from homelab_ai import config; print(config.load()['hub']['database'])")"
+    if [ "$DATABASE" = "postgresql:///homelab_ai" ]; then
+        # The default: PostgreSQL on this machine, reached over its socket as the service's user (no password).
+        command -v psql >/dev/null || { echo "The hub needs PostgreSQL: sudo apt install postgresql" >&2; exit 1; }
+        if ! sudo -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname = '${APP_USER}'" | grep -q 1; then
+            sudo -u postgres createuser "$APP_USER"
+        fi
+        if ! sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname = 'homelab_ai'" | grep -q 1; then
+            sudo -u postgres createdb -O "$APP_USER" homelab_ai
+            echo "Made the database homelab_ai, owned by ${APP_USER}."
+        fi
+    fi
+    # The master key, outside the repo: readable by root and the service's group only.
+    MASTER="$(as_user "${VENV}/bin/python" -c "from homelab_ai import config; print(config.resolve(config.load()['hub']['master_key_file']))")"
+    if [ ! -s "$MASTER" ]; then
+        if [[ "$MASTER" == "${APP_DIR}"/* ]]; then
+            as_user "${VENV}/bin/python" -m homelab_ai hub init --make-key >/dev/null
+        else
+            install -d -m 0750 -o root -g "$APP_GROUP" "$(dirname "$MASTER")"
+            (umask 0137 && python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > "$MASTER")
+            chown "root:${APP_GROUP}" "$MASTER"
+            echo "Made the hub's master key in ${MASTER}. Keep a copy somewhere safe."
+        fi
+    fi
+    as_user "${VENV}/bin/python" -m homelab_ai hub init
+fi
+
 [ "$INSTALL_SERVICE" = true ] || { echo "Done; no services installed (--no-service)."; exit 0; }
 
 # -- Services ------------------------------------------------------------------------
 write_unit() {  # $1 = node | hub
+    local after="network-online.target"
+    [ "$1" = hub ] && systemctl list-unit-files postgresql.service >/dev/null 2>&1 && after="${after} postgresql.service"
     cat << EOF > "/etc/systemd/system/homelab-ai-$1.service"
 [Unit]
 Description=HomeLabAIsrv $1
-After=network-online.target
+After=${after}
 Wants=network-online.target
 
 [Service]
