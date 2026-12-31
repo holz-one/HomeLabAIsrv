@@ -81,6 +81,7 @@ class FakeNode:
         self.unreachable = False    # behave as if the machine were off
         self.gate: asyncio.Event | None = None  # hold replies until set
         self.stopped = False        # a streamed reply was cut off by the hub
+        self.vector = lambda text, i: [0.1, 0.2, float(i)]  # the embedding of a text, the i-th of its request
 
     def app(self):
         def authorised(request):
@@ -110,7 +111,7 @@ class FakeNode:
             if request.url.path == "/v1/embeddings":
                 texts = body["input"] if isinstance(body["input"], list) else [body["input"]]
                 return JSONResponse({"object": "list", "model": body["model"],
-                                     "data": [{"object": "embedding", "index": i, "embedding": [0.1, 0.2, float(i)]} for i in range(len(texts))],
+                                     "data": [{"object": "embedding", "index": i, "embedding": self.vector(t, i)} for i, t in enumerate(texts)],
                                      "usage": {"prompt_tokens": 4 * len(texts), "total_tokens": 4 * len(texts)}})
             chat = request.url.path == "/v1/chat/completions"
             usage = {"prompt_tokens": 7, "completion_tokens": len(self.words), "total_tokens": 7 + len(self.words)}
@@ -195,6 +196,7 @@ class Lab:
         """What the hub does every few seconds: read keys and nodes, and ask the nodes."""
         self.client.portal.call(self.hub.refresh_keys)
         self.client.portal.call(self.hub.registry.refresh)
+        self.client.portal.call(self.hub.registry.settle)  # the embedding guard's checks
 
     @contextlib.contextmanager
     def running(self):

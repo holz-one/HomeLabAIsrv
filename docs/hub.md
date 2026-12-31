@@ -52,7 +52,7 @@ its `allowed_cidrs`.
 
 | Command | |
 |---|---|
-| `hub add-node NAME URL [--priority N]` | Adds a node, or gives it a new address or key. Lower priorities are tried first when nodes are equally busy (default 100) |
+| `hub add-node NAME URL [--priority N]` | Adds a node, or gives it a new address or key. The node with the lowest priority that has a model gets its requests; the next only when it is full (default 100) |
 | `hub set-node NAME --disable` / `--enable` | Stops sending work to it, or starts again |
 | `hub set-node NAME --priority N` | |
 | `hub remove-node NAME` | |
@@ -93,11 +93,35 @@ A model's name is its first alias on the node (Ollama's name without `:latest`, 
 part of its id. Nodes that have a model by the same name share its work, so give the same name only to the same model:
 an embedding model must be the same on every node, or the vectors it makes won't match.
 
+## The embedding guard
+
+A name is no proof that two nodes run one model. When more than one node offers an embedding model under one name,
+the hub embeds three fixed sentences on each and compares the vectors. Nodes whose vectors agree (cosine at least
+0.95 for every sentence; 4-bit weights of the same model give about 0.98, another model about 0) share the name's
+embedding requests. The others get none for `local/<name>` or `<name>`, but still answer when asked by node, as
+`cpu-node/<name>`. Chat requests aren't guarded.
+
+Which nodes are right: the largest group that agree; between groups of one size, the one with the node of the best
+priority. A node is checked when the hub first sees the model, when the model changes (its size or date), and every
+6 hours; a check that fails is tried again after 10 minutes. Until a node is checked it gets no embedding requests
+under the shared name; until any is, the best node that is up serves alone.
+
+`GET /hub/status` shows each check under `embedding_guard`, and `/v1/models` as `embedding_check`:
+
+```json
+"embedding_guard": {"nomic-embed-text": {"riscv-node": "reference", "cpu-node": "agrees"},
+                    "embeddinggemma-2": {"riscv-node": "reference", "cpu-node": "differs (cosine 0.02)"}}
+```
+
+The hub logs a warning when a node differs. To compare more texts, such as a sample of the vectors an app has
+stored, use `hub check-embeddings MODEL --texts FILE`.
+
 ## The queue
 
 Each backend on each node takes as many requests at once as it says (an RK3588's NPU: 1; Ollama: its
-`ollama_parallel`). A request goes to the least busy node that has its model, then by priority, then by name, and
-otherwise waits: interactive keys before batch keys, then first come, first served. A request that waits longer than
+`ollama_parallel`). A request goes to the node with the best (lowest) priority that has its model and a free place;
+between nodes of one priority, to the least busy, then by name. So a fast node with a low priority takes the work,
+and a slow one helps only when the fast one is full. Otherwise the request waits: interactive keys before batch keys, then first come, first served. A request that waits longer than
 `queue_timeout_seconds` gets `429` with `Retry-After`. When a node can't be reached, or answers `429` or `503`, the
 request goes to another node that has the model (three tries in all).
 

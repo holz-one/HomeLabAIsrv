@@ -6,7 +6,7 @@ The hub's web service: the one AI address for the lab's apps. Every address but 
   /v1/chat/completions, /v1/completions, /v1/embeddings
                           OpenAI's API; each request goes to a node that has the model (forward.py)
   /api/*                  Ollama's API, for apps written for Ollama (ollama.py)
-  /hub/status             the nodes, their models and slots, and the queue
+  /hub/status             the nodes, their models and slots, the queue, and the embedding guard's checks
 """
 
 import asyncio
@@ -141,7 +141,8 @@ def create_app(cfg: dict[str, Any] | None = None, get_cfg: Callable[[], dict[str
 
     async def status(request: Request):
         return JSONResponse({"nodes": [n.public() for n in sorted(registry.nodes.values(), key=lambda n: (n.priority, n.name))],
-                             "queue": queue.stats(), "database": database.error or "ok", "usage_records_written": usage.written})
+                             "queue": queue.stats(), "embedding_guard": registry.embedding_report(),
+                             "database": database.error or "ok", "usage_records_written": usage.written})
 
     async def models(request: Request):
         app = request.scope["state"]["app_key"]

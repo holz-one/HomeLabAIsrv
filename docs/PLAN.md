@@ -82,8 +82,9 @@ requests per minute, requests at once, and (phase 5, with prices) a spending cap
 - Every request becomes a job. Interactive jobs come first, and the hub holds the client's connection while it waits;
   past a time limit the client gets `429` with `Retry-After`.
 - Each node says how many requests it takes at once (an RK3588 NPU: 1). Each vendor has its own limits.
-- A model in several places goes to the least busy healthy one, in an order you can set. The hub checks the nodes
-  every few seconds.
+- A model in several places goes to the healthy node with the best priority, and to the next only when that one is
+  full. The hub checks the nodes every few seconds.
+- Embedding models that several nodes share by name are pooled only when their vectors agree (the embedding guard).
 - Batch API in OpenAI's form (`/v1/files`, `/v1/batches`). Batches run when interactive work is quiet, or in a set window;
   large vendor batches can go to the vendors' own batch APIs, which cost less.
 

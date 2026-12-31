@@ -143,13 +143,14 @@ class Forwarder:
 
         stream = bool(call.body.get("stream")) and call.endpoint != "embedding"
         call.row["stream"] = stream
+        embedding = call.endpoint == "embedding"
         avoid: set[str] = set()
         queue_ms = 0
         for attempt in range(1, TRIES + 1):
             call.row["attempts"] = attempt
             waited = time.perf_counter()
             try:
-                target = await self.queue.acquire(lambda: self.registry.targets(requested), call.app.priority,
+                target = await self.queue.acquire(lambda: self.registry.targets(requested, embedding), call.app.priority,
                                                   self.queue_timeout(), frozenset(avoid))
             except NoTarget:
                 raise HubError(503, f"No node that has {model} is up now", "server_error", "no_node") from None
@@ -165,7 +166,7 @@ class Forwarder:
             if stream:  # the hub needs the usage at the end; the app gets it only if it asked
                 payload["stream_options"] = {**(call.body.get("stream_options") or {}), "include_usage": True}
             def others(tried=frozenset(avoid | {target.node})):
-                return [t for t in self.registry.targets(requested) if t.node not in tried]
+                return [t for t in self.registry.targets(requested, embedding) if t.node not in tried]
             try:
                 if node is None:
                     raise httpx.ConnectError("the node was removed")
