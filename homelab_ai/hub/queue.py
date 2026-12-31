@@ -1,7 +1,8 @@
 """
 The queue for requests that wait for a node. Each backend on each node takes as many requests at once as it says
-(its slots: an RK3588's NPU takes 1). A request gets the least busy place that has its model, and otherwise waits;
-interactive requests go before batch ones, and then first come, first served.
+(its slots: an RK3588's NPU takes 1). A request gets a free place on the node with the best priority that has its
+model (among nodes of one priority, the least busy), and otherwise waits. Interactive requests go before batch ones,
+and then first come, first served.
 
 The queue lives in the hub's memory: the app's connection waits with it. How long each request waited is kept with
 its usage record.
@@ -42,11 +43,12 @@ class Queue:
         self._count = itertools.count()
 
     def _pick(self, targets: list[Target], avoid: frozenset) -> Target | None:
-        """The least busy free place (as a share of its slots), then by the nodes' order, then by name.
-        Nodes in avoid are used only when no other node has the model."""
+        """The free place of the node with the best priority (the lowest number); between nodes of one priority, the
+        least busy (as a share of its slots), then by name. A node of a worse priority gets a request only when
+        every better one is full. Nodes in avoid are used only when no other node has the model."""
         pool = [t for t in targets if t.node not in avoid] or targets
         free = [t for t in pool if self.busy[t.slot_key] < t.slots]
-        return min(free, key=lambda t: (self.busy[t.slot_key] / t.slots, t.priority, t.node), default=None)
+        return min(free, key=lambda t: (t.priority, self.busy[t.slot_key] / t.slots, t.node), default=None)
 
     def dispatch(self):
         """Gives free places to waiting requests, in their order. Called whenever a place or a node changes."""

@@ -37,9 +37,9 @@ Apps don't call nodes: only the hub has a node's key. Apps use the hub's address
 | Address | Key | Answer |
 |---|---|---|
 | `GET /health` | no | `{"status": "ok", "role": "hub", "version": "0.1.0", "public_url": "...", "database": "ok", "nodes_up": 3, "nodes": 3, "waiting": 0}`; `status` is `degraded` while the database is away |
-| `GET /v1/models` | app | The models of the nodes that are up, as `local/<name>`, with `nodes`, `capabilities` and `context_length`; only those the key may use |
+| `GET /v1/models` | app | The models of the nodes that are up, as `local/<name>`, with `nodes`, `capabilities`, `context_length` and, when nodes share an embedding model, `embedding_check`; only those the key may use |
 | `POST /v1/chat/completions`, `/v1/completions`, `/v1/embeddings` | app | As on a node; the hub picks the node. `model` in the reply is the public name. The header `X-Served-By` names the node |
-| `GET /hub/status` | app | Each node (up or not, its models and slots), the queue, and the database |
+| `GET /hub/status` | app | Each node (up or not, its models and slots), the queue, the [embedding guard](hub.md#the-embedding-guard)'s checks, and the database |
 | `POST /api/chat`, `/api/generate`, `/api/embed`, `/api/embeddings`, `/api/show`; `GET /api/tags`, `/api/ps`, `/api/version` | app | Ollama's API, for apps written for Ollama. Streams NDJSON as Ollama does |
 
 Model names, the queue and usage records: see [the hub](hub.md).

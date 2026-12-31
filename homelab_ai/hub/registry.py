@@ -9,6 +9,9 @@ Model names. Apps ask for:
   <name>          the same, for apps that only know a model's own name, such as nomic-embed-text or qwen3:1.7b
   <node>/<name>   the model on that node only
 A model's <name> is its first alias on the node, or the last part of its id, without Ollama's ":latest".
+
+When several nodes offer an embedding model under one name, the embedding guard (guard.py) checks that they make the
+same vectors before it pools them.
 """
 
 import asyncio
@@ -18,6 +21,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
+
+from . import guard
 
 logger = logging.getLogger("homelab_ai.hub")
 
@@ -93,6 +98,9 @@ class Registry:
         self.client, self.load_nodes, self.on_change, self.save_models = client, load_nodes, on_change, save_models
         self.nodes: dict[str, Node] = {}
         self._seen_models: dict[str, list[str]] = {}
+        self.checks: dict[tuple[str, str], guard.Check] = {}  # (node, node's model id): the embedding guard's check
+        self._checking: dict[tuple[str, str], asyncio.Task] = {}
+        self._said: dict[tuple[str, str], str] = {}  # (public name, node): the last verdict logged
 
     # -- Keeping up to date ------------------------------------------------------
     async def refresh(self):
@@ -112,6 +120,7 @@ class Registry:
                 fresh[node.name] = node
             self.nodes = fresh
         await asyncio.gather(*(self.check(n) for n in self.nodes.values() if n.enabled))
+        self._start_checks()
         self.on_change()
 
     async def check(self, node: Node):
@@ -144,6 +153,80 @@ class Registry:
             logger.warning(f"Node {name} is down: {reason}")
             node.up, node.error = False, reason
             self.on_change()
+
+    # -- The embedding guard -----------------------------------------------------
+    def _order(self, node: Node) -> tuple:
+        return node.priority, node.name
+
+    def _embedders(self, found: list[tuple[Node, dict[str, Any]]]) -> list[tuple[Node, dict[str, Any]]]:
+        """The embedding models among found, on enabled nodes, best node first."""
+        return sorted(((n, m) for n, m in found if n.enabled and "embedding" in (m.get("capabilities") or [])),
+                      key=lambda nm: self._order(nm[0]))
+
+    def _groups(self) -> dict[str, list[tuple[Node, dict[str, Any]]]]:
+        """Embedding models that more than one node offers under one public name."""
+        by_name: dict[str, list[tuple[Node, dict[str, Any]]]] = {}
+        for node in self.nodes.values():
+            for m in node.models:
+                by_name.setdefault(public_name(m), []).append((node, m))
+        return {name: members for name, found in by_name.items() if len(members := self._embedders(found)) > 1}
+
+    def _check_of(self, node: Node, m: dict[str, Any]) -> guard.Check | None:
+        check = self.checks.get((node.name, m["id"]))
+        return check if check is not None and check.fingerprint == guard.fingerprint(m) else None
+
+    def _verdicts(self, members: list[tuple[Node, dict[str, Any]]]) -> dict[str, str]:
+        return guard.verdicts([(n.name, self._check_of(n, m)) for n, m in members])
+
+    def _start_checks(self):
+        now = time.time()
+        for members in self._groups().values():
+            for node, m in members:
+                key, check = (node.name, m["id"]), self._check_of(node, m)
+                if node.up and (check is None or check.due(now)) and key not in self._checking:
+                    task = asyncio.create_task(self._probe(node, m))
+                    self._checking[key] = task
+                    task.add_done_callback(lambda _, key=key: self._checking.pop(key, None))
+
+    async def _probe(self, node: Node, m: dict[str, Any]):
+        """Embeds the probes on the node, outside the queue: once per model, and in seconds."""
+        check = guard.Check(guard.fingerprint(m), time.time())
+        try:
+            r = await self.client.post(f"{node.url}/v1/embeddings", headers=node.headers(), timeout=300,
+                                       json={"model": m["id"], "input": guard.PROBES})
+            if r.status_code != 200:
+                raise RuntimeError(f"it answered {r.status_code}")
+            data = sorted(r.json().get("data") or [], key=lambda d: d.get("index", 0))
+            if len(data) != len(guard.PROBES):
+                raise RuntimeError(f"it gave {len(data)} vectors for {len(guard.PROBES)} texts")
+            check.vectors = [[float(x) for x in d["embedding"]] for d in data]
+        except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError) as e:
+            check.error = str(e) or type(e).__name__
+        self.checks[(node.name, m["id"])] = check
+        self._log_verdicts()
+        self.on_change()
+
+    def _log_verdicts(self):
+        for name, members in self._groups().items():
+            for node, verdict in self._verdicts(members).items():
+                key, kind = (name, node), verdict.split(" ")[0]
+                before = self._said.get(key)
+                if kind == "checking" or kind == before:
+                    continue
+                self._said[key] = kind
+                if not guard.pooled(verdict):
+                    logger.warning(f"Embedding guard: {node}'s {name}: {verdict}. It gets no requests for local/{name}")
+                elif before in ("differs", "check"):
+                    logger.info(f"Embedding guard: {node}'s {name} is pooled again ({verdict})")
+
+    async def settle(self):
+        """Waits for the checks that are running (for tests, and for `hub check`)."""
+        while self._checking:
+            await asyncio.gather(*list(self._checking.values()), return_exceptions=True)
+
+    def embedding_report(self) -> dict[str, dict[str, str]]:
+        """{public name: {node: verdict}} for the embedding models that more than one node offers."""
+        return {name: self._verdicts(members) for name, members in sorted(self._groups().items())}
 
     async def run(self, every: float):
         while True:
@@ -184,16 +267,30 @@ class Registry:
         found = self._matches(requested)
         return public_name(found[0][1]) if found else None
 
-    def targets(self, requested: str) -> list[Target]:
-        """Where the model can run now: nodes that are up and enabled, and whose backend for it is available."""
+    def targets(self, requested: str, embedding: bool = False) -> list[Target]:
+        """Where the model can run now: nodes that are up and enabled, and whose backend for it is available.
+        embedding: for an embedding request, which the guard may keep from some nodes."""
+        found = self._matches(requested)
+        if embedding and self.split(requested)[0] is None:
+            found = self._guarded(found)
         out = []
-        for node, m in self._matches(requested):
+        for node, m in found:
             if not (node.enabled and node.up and m.get("status", "ready") == "ready"):
                 continue
             slots = node.slots(m.get("backend", ""))
             if slots:
                 out.append(Target(node.name, m.get("backend", ""), m["id"], slots, node.priority))
         return out
+
+    def _guarded(self, found: list[tuple[Node, dict[str, Any]]]) -> list[tuple[Node, dict[str, Any]]]:
+        members = self._embedders(found)
+        if len(members) < 2:
+            return found
+        verdicts = self._verdicts(members)
+        allowed = {n for n, v in verdicts.items() if guard.pooled(v)}
+        if not allowed:  # nothing checked yet: the best node that is up serves alone
+            allowed = {next((n.name for n, _ in members if n.up), members[0][0].name)}
+        return [(n, m) for n, m in found if n.name in allowed]
 
     def models(self) -> list[dict[str, Any]]:
         """The models of the nodes that are up, one entry per public name, in OpenAI's form."""
@@ -210,6 +307,9 @@ class Registry:
                 entry["capabilities"] = sorted(set(entry["capabilities"]) | set(m.get("capabilities") or []))
                 if m.get("context_length"):
                     entry["context_length"] = min(entry["context_length"] or m["context_length"], m["context_length"])
+        for name, verdicts in self.embedding_report().items():
+            if name in merged:
+                merged[name]["embedding_check"] = verdicts
         return sorted(merged.values(), key=lambda e: e["id"])
 
     def loaded(self) -> list[tuple[str, str]]:

@@ -335,7 +335,7 @@ def main(argv=None) -> int:
     q = hub.add_parser("add-node")
     q.add_argument("name")
     q.add_argument("url", help="such as http://192.168.1.12:8801 or https://npu-node.ai.example.com")
-    q.add_argument("--priority", type=int, default=100, help="lower is tried first when nodes are equally busy")
+    q.add_argument("--priority", type=int, default=100, help="lower goes first; the next only when it is full")
     hub.add_parser("nodes")
     q = hub.add_parser("set-node")
     q.add_argument("name")

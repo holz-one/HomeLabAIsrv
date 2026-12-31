@@ -401,3 +401,82 @@ def test_embedding_agreement(tmp_path):
     assert consistency.read_texts(path) == (["a", "b"], [[1, 0], [0, 1]])
     (tmp_path / "t.txt").write_text("a\nb\nc\n")
     assert consistency.read_texts(tmp_path / "t.txt", limit=2) == (["a", "b"], None)
+
+
+def test_queue_prefers_the_best_priority_until_it_is_full():
+    async def main():
+        q = Queue()
+        targets = [place("slow", slots=4, priority=50), place("npu", slots=2, priority=10)]
+        got = [(await q.acquire(lambda: targets)).node for _ in range(4)]
+        assert got == ["npu", "npu", "slow", "slow"]  # busy as it is, the NPU goes first
+    asyncio.run(main())
+
+
+def other_model(text, i):  # vectors of a different model: at right angles to the fake nodes' own
+    return [0.2, -0.1, 0.0]
+
+
+def test_embedding_guard_keeps_a_node_that_differs_out_of_the_pool(lab):
+    key = lab.app_key()
+    lab.add_node("rv2", [EMBED], priority=10)
+    odd = lab.add_node("cpu", [EMBED], priority=20)
+    odd.vector = other_model
+    with lab.running() as c:
+        assert odd.calls[0]["input"] and odd.calls[0]["model"] == EMBED["id"]  # checked with the probes
+        status = c.get("/hub/status", headers=auth(key)).json()["embedding_guard"]
+        assert status["nomic-embed-text"]["rv2"] == "reference"
+        assert status["nomic-embed-text"]["cpu"].startswith("differs (cosine")
+        registry = lab.hub.registry
+        assert [t.node for t in registry.targets("local/nomic-embed-text", embedding=True)] == ["rv2"]
+        assert {t.node for t in registry.targets("local/nomic-embed-text")} == {"rv2", "cpu"}  # chat isn't guarded
+        served = {c.post("/v1/embeddings", headers=auth(key), json={"model": "local/nomic-embed-text", "input": "a"}
+                         ).headers["x-served-by"] for _ in range(3)}
+        assert served == {"rv2"}
+        r = c.post("/v1/embeddings", headers=auth(key), json={"model": "cpu/nomic-embed-text", "input": "a"})
+        assert r.status_code == 200 and r.headers["x-served-by"] == "cpu"  # asked by name, it still answers
+        listed = c.get("/v1/models", headers=auth(key)).json()["data"][0]
+        assert listed["embedding_check"]["cpu"].startswith("differs")
+
+
+def test_embedding_guard_goes_with_the_nodes_that_agree(lab):
+    key = lab.app_key()
+    odd = lab.add_node("npu", [EMBED], priority=1)  # the best priority, but alone in what it makes
+    odd.vector = other_model
+    lab.add_node("rv2", [EMBED], priority=10)
+    lab.add_node("cpu", [EMBED], priority=20)
+    with lab.running() as c:
+        assert lab.hub.registry.embedding_report()["nomic-embed-text"] == {
+            "npu": "differs (cosine 0.00)", "rv2": "reference", "cpu": "agrees"}
+        r = c.post("/v1/embeddings", headers=auth(key), json={"model": "nomic-embed-text", "input": "a"})
+        assert r.headers["x-served-by"] == "rv2"
+        r = c.post("/v1/chat/completions", headers=auth(key), json={"model": "nomic-embed-text", "messages": []})
+        assert r.headers["x-served-by"] == "npu"  # the guard is only for embeddings
+
+
+def test_embedding_guard_checks_a_replaced_model_again(lab):
+    key = lab.app_key()
+    lab.add_node("rv2", [EMBED], priority=10)
+    cpu = lab.add_node("cpu", [EMBED], priority=20)
+    with lab.running() as c:
+        assert lab.hub.registry.embedding_report()["nomic-embed-text"]["cpu"] == "agrees"
+        cpu.vector = other_model
+        cpu.models = [{**EMBED, "size_mb": 621.0}]  # another model copied in under the name
+        lab.refresh()
+        assert lab.hub.registry.embedding_report()["nomic-embed-text"]["cpu"].startswith("differs")
+        cpu.unreachable = True
+        lab.network.nodes["rv2"].unreachable = True
+        lab.refresh()
+        r = c.post("/v1/embeddings", headers=auth(key), json={"model": "nomic-embed-text", "input": "a"})
+        assert r.status_code == 503
+
+
+def test_embedding_guard_verdicts():
+    from homelab_ai.hub import guard
+
+    def check(*vectors, error=None):
+        return guard.Check((), 0.0, [list(v) for v in vectors] if vectors else None, error)
+    assert guard.verdicts([("a", None), ("b", check(error="it answered 500"))]) == {
+        "a": "checking", "b": "check failed: it answered 500"}
+    assert guard.verdicts([("a", check([1, 0])), ("b", check([0.99, 0.05])), ("c", check([1, 0, 0]))]) == {
+        "a": "reference", "b": "agrees", "c": "differs (cosine -1.00)"}  # another size is another model
+    assert guard.similarity([[1, 0], [0, 1]], [[1, 0], [1, 0]]) == 0.0  # the worst probe counts
