@@ -77,7 +77,9 @@ if [ "${#WHEELS[@]}" -gt 0 ]; then
     pip_install "${WHEELS[@]}"
 fi
 if [ "$ROLE" != hub ] && [ "$(uname -m)" = riscv64 ]; then
-    pip_install numpy tokenizers   # embedding models of the rv2 backend
+    # Embedding models of the rv2 backend. PyPI has no riscv64 wheels of these, so they compile (for a long time,
+    # and tokenizers needs Rust): only when missing. --wheel can bring ones built before.
+    "${VENV}/bin/python" -c "import numpy, tokenizers" 2>/dev/null || pip_install numpy tokenizers
     "${VENV}/bin/python" -c "import onnxruntime_genai" 2>/dev/null \
         || echo "Note: onnxruntime_genai is missing, so the rv2 backend can't run models. Install Orange Pi's wheel with --wheel."
 fi
