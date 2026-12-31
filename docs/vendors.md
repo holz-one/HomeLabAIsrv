@@ -16,6 +16,13 @@ or `local/...` never leaves the lab.
 .venv/bin/python -m homelab_ai hub add-vendor kimi --kind kimi
 ```
 
+Or several at once, each key asked for in turn; from another machine, `HOMELAB_HUB` runs it on the hub over ssh:
+
+```bash
+scripts/add-vendor.sh claude gemini deepseek kimi       # the kind comes from the name; work=anthropic for others
+HOMELAB_HUB=user@hub-host scripts/add-vendor.sh kimi
+```
+
 The key is asked for (or read from stdin), checked by listing the vendor's models, which costs nothing, and kept
 encrypted in the database like the nodes' keys. The name is what apps put before the model, so an account called
 `claude` serves `claude/<model>`. Names are shared with the nodes, and `local` is taken.

@@ -2,6 +2,8 @@
 
 One AI address for the whole home lab.
 
+![The home lab's boards and tools sharing a pie around an AI chip](docs/images/homelab-ai-party.jpg)
+
 The **hub** (for example `ai.example.com`) takes every app's AI requests, queues them so no machine gets overloaded,
 and sends each one to a **node**, a lab machine that runs models, or to an external vendor such as Claude or Gemini.
 It keeps track of tokens, cost and timing for later analysis. Apps, the hub and the nodes all speak OpenAI's API; vendors are called the
