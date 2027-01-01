@@ -100,10 +100,13 @@ requests per minute, requests at once, and a spending cap on vendors per day or 
    ([vendors](vendors.md)), installed on the hub's machine
 6. ~~Batch API~~: done, `/v1/files` and `/v1/batches`, run by the hub behind interactive work ([batches](batches.md)).
    Later: the vendors' own batch APIs, at half price
-7. **Hub console: keys, nodes, vendors, usage and costs** ← now ([console](console.md)): admin keys with an authenticator app's
-   codes, remembered browsers, sessions, a log of changes. Node and vendor keys stay in the terminal
-8. Move DuckLakeHouse and the apps (Open WebUI, …) to the hub's `/v1`, then remove DuckLakeHouse's AI code
-   (`aisrv.py`, `ai_backends/`, `ollama_api.py`, `model_downloads.py`, the `/v1`, `/api`, `/ai` routes and the `ai` schema)
+7. ~~Hub console: keys, nodes, vendors, usage and costs~~: done ([console](console.md)): admin keys with an authenticator
+   app's codes, remembered browsers, sessions, a log of changes. Node and vendor keys stay in the terminal
+8. **Move DuckLakeHouse and the apps to the hub** ← now
+   - ~~DuckLakeHouse's own AI code removed~~ (`aisrv.py`, `ai_backends/`, `ollama_api.py`, `model_downloads.py`, the model
+     download pages): its `/v1/*` and `/api/*` are a thin proxy to the hub with one app key (`AI_HUB_KEY`), so apps that
+     point there keep working. Its `ai` schema is no longer created; the old tables stay until dropped by hand
+   - Next: point each app (Open WebUI and the lab's own apps) at the hub with a key of its own, then remove the proxy
 9. The GPU node
 
 DNS (records for the hub and `*.ai.<your domain>`) and certificates (the lab's own CA, which DuckLakeHouse
@@ -112,4 +115,5 @@ manages) come with phases 3 and 4.
 ## Open questions
 
 - ~~How much do usage records keep?~~ Set per app key: counts and times only (the default), or prompts and replies too
-- Does DuckLakeHouse keep a thin `/v1` proxy to the hub for a while, or do all apps move at once?
+- ~~Does DuckLakeHouse keep a thin `/v1` proxy to the hub for a while, or do all apps move at once?~~ A thin proxy for
+  now; apps move one at a time
