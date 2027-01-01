@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}Nodes and vendors{% endblock %}
+{% block main %}
+<h1>Nodes and vendors</h1>
+<p class="muted">Adding a node or a vendor account, or giving it a new key, is done on the hub's machine
+(<code>hub add-node</code>, <code>hub add-vendor</code>): their keys never go through a browser.</p>
+
+<h2>Nodes</h2>
+<table>
+  <thead><tr><th>Node</th><th>Address</th><th>State</th><th>Models</th><th>Priority (lower first)</th><th></th></tr></thead>
+  <tbody>
+  {% for r in nodes %}
+  {% set n = live.get(r.name) %}
+    <tr>
+      <td>{{ r.name }}</td><td><code>{{ r.url }}</code></td>
+      <td>{% if not r.enabled %}<span class="state off">disabled</span>{% elif n and n.up %}<span class="state up">up</span>{% else %}<span class="state down">down</span> <span class="muted">{{ n.error if n else "" }}</span>{% endif %}</td>
+      <td class="models">{% if n %}{% for m in n.models %}<code>{{ m.id }}</code> {% endfor %}{% endif %}</td>
+      <td>
+        <form method="post" class="inline">
+          <input type="hidden" name="token" value="{{ token }}"><input type="hidden" name="name" value="{{ r.name }}">
+          <input type="number" name="priority" value="{{ r.priority }}" min="0" aria-label="Priority of {{ r.name }}">
+          <button name="do" value="save" class="quiet">Save</button>
+        </form>
+      </td>
+      <td>
+        <form method="post" class="inline">
+          <input type="hidden" name="token" value="{{ token }}"><input type="hidden" name="name" value="{{ r.name }}">
+          {% if r.enabled %}<button name="do" value="disable" class="quiet">Disable</button>{% else %}<button name="do" value="enable">Enable</button>{% endif %}
+        </form>
+      </td>
+    </tr>
+  {% else %}
+    <tr><td colspan="6" class="muted">No nodes yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+{% if guard %}
+<h3>Embedding models on several nodes</h3>
+<p class="muted">The embedding guard pools a model's nodes only when their vectors agree.</p>
+<table>
+  <thead><tr><th>Model</th><th>Nodes</th></tr></thead>
+  <tbody>
+  {% for model, verdicts in guard.items() %}
+    <tr><td>{{ model }}</td><td>{% for node, verdict in verdicts.items() %}{{ node }}: {{ verdict }}{% if not loop.last %}; {% endif %}{% endfor %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+<h2>Vendor accounts</h2>
+<table>
+  <thead><tr><th>Account</th><th>Kind</th><th>Key</th><th>State</th><th>Requests at once</th><th></th></tr></thead>
+  <tbody>
+  {% for r in vendors %}
+  {% set n = live.get(r.name) %}
+    <tr>
+      <td>{{ r.name }}</td><td>{{ r.kind }}</td><td><code>...{{ r.key_hint }}</code></td>
+      <td>{% if not r.enabled %}<span class="state off">disabled</span>{% elif n and n.up %}<span class="state up">answers</span> <span class="muted">{{ n.models|length }} models</span>{% else %}<span class="state down">down</span> <span class="muted">{{ n.error if n else "" }}</span>{% endif %}</td>
+      <td>
+        <form method="post" class="inline">
+          <input type="hidden" name="token" value="{{ token }}"><input type="hidden" name="name" value="{{ r.name }}">
+          <input type="hidden" name="kind" value="vendor">
+          <input type="number" name="max_parallel" value="{{ r.max_parallel }}" min="1" aria-label="Requests at once to {{ r.name }}">
+          <button name="do" value="save" class="quiet">Save</button>
+        </form>
+      </td>
+      <td>
+        <form method="post" class="inline">
+          <input type="hidden" name="token" value="{{ token }}"><input type="hidden" name="name" value="{{ r.name }}">
+          <input type="hidden" name="kind" value="vendor">
+          {% if r.enabled %}<button name="do" value="disable" class="quiet">Disable</button>{% else %}<button name="do" value="enable">Enable</button>{% endif %}
+        </form>
+      </td>
+    </tr>
+  {% else %}
+    <tr><td colspan="6" class="muted">No vendor accounts yet: <code>scripts/add-vendor.sh claude gemini</code> on the hub's machine.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

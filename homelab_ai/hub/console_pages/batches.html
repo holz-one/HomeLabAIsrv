@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Batches{% endblock %}
+{% block main %}
+<h1>Batches</h1>
+<p class="muted">{{ runner.running }} request(s) on their way, at most {{ runner.parallel }}. Batches run
+{{ "any time" if runner.window == "any time" else "from " ~ runner.window }}{% if not runner.open %} (closed now){% endif %}.</p>
+<table>
+  <thead><tr><th>Batch</th><th>App</th><th>Endpoint</th><th>Status</th><th class="n">Done</th><th class="n">Failed</th><th class="n">Of</th><th>Made</th><th>Ends</th><th></th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr><td><code>{{ r.id }}</code></td><td>{{ names.get(r.app_key_id, r.app_key_id) }}</td><td><code>{{ r.endpoint }}</code></td>
+        <td><span class="state {{ {'completed': 'up', 'in_progress': 'busy', 'failed': 'down', 'expired': 'down'}.get(r.status, 'off') }}">{{ r.status }}</span></td>
+        <td class="n">{{ r.completed }}</td><td class="n">{{ r.failed }}</td><td class="n">{{ r.total }}</td>
+        <td>{{ r.created_at.strftime("%Y-%m-%d %H:%M") }}</td><td>{{ r.expires_at.strftime("%Y-%m-%d %H:%M") if r.expires_at else "-" }}</td>
+        <td>{% if r.status == "in_progress" %}
+          <form method="post" class="inline"><input type="hidden" name="token" value="{{ token }}"><input type="hidden" name="id" value="{{ r.id }}">
+            <button class="danger">Cancel</button></form>
+        {% endif %}</td></tr>
+  {% else %}
+    <tr><td colspan="10" class="muted">No batches yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

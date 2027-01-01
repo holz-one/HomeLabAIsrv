@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}Overview{% endblock %}
+{% macro chart(c, label) %}
+<figure class="chart">
+  <figcaption>{{ label }} <span class="muted">· most in a day: {{ c.top }}</span></figcaption>
+  <svg viewBox="0 0 {{ c.width }} {{ c.height + 18 }}" role="img" aria-label="{{ label }}, the last 30 days (UTC)">
+    <line class="base" x1="0" y1="{{ c.height }}" x2="{{ c.width }}" y2="{{ c.height }}"/>
+    {% for s in c.shapes %}
+    <g class="day"><title>{{ s.title }}</title>
+      <rect class="hit" x="{{ s.x }}" y="0" width="{{ s.w }}" height="{{ c.height }}"/>
+      {% if s.path %}<path class="bar" d="{{ s.path }}"/>{% endif %}
+    </g>
+    {% endfor %}
+    <text class="axis" x="0" y="{{ c.height + 14 }}">{{ c.first }}</text>
+    <text class="axis" x="{{ c.width }}" y="{{ c.height + 14 }}" text-anchor="end">{{ c.last }} (today)</text>
+  </svg>
+</figure>
+{% endmacro %}
+{% block main %}
+<h1>Overview</h1>
+<div class="tiles">
+  <div class="tile"><span class="label">Requests, last 24 hours</span><span class="value">{{ "{:,}".format(data.last_day.requests) }}</span>
+    <span class="muted">{{ data.last_day.failed }} failed</span></div>
+  <div class="tile"><span class="label">Tokens, last 24 hours</span><span class="value">{{ "{:,}".format(data.last_day.tokens) }}</span></div>
+  <div class="tile"><span class="label">Spent, last 24 hours</span><span class="value">${{ "%.2f"|format(data.last_day.cost) }}</span></div>
+  <div class="tile"><span class="label">Spent this month (UTC)</span><span class="value">${{ "%.2f"|format(data.month_cost) }}</span></div>
+  <div class="tile"><span class="label">Nodes up</span><span class="value">{{ nodes|selectattr("up")|list|length }} / {{ nodes|length }}</span>
+    <span class="muted">{{ vendors|selectattr("up")|list|length }} of {{ vendors|length }} vendor account(s) answer</span></div>
+  <div class="tile"><span class="label">Waiting now</span><span class="value">{{ queue.waiting }}</span>
+    <span class="muted">batches: {{ batches.running }} on their way, {{ "open" if batches.open else "closed" }} ({{ batches.window }})</span></div>
+</div>
+{% if database != "ok" %}<p class="note bad">The database: {{ database }}</p>{% endif %}
+
+<div class="charts">
+  {{ chart(data.requests_chart, "Requests a day") }}
+  {{ chart(data.cost_chart, "Spent a day, USD") }}
+</div>
+
+<details>
+  <summary>The last 30 days as a table</summary>
+  <table>
+    <thead><tr><th>Day (UTC)</th><th class="n">Requests</th><th class="n">Failed</th><th class="n">Tokens</th><th class="n">USD</th></tr></thead>
+    <tbody>
+    {% for d in data.daily|reverse %}
+      <tr><td>{{ d.day }}</td><td class="n">{{ "{:,}".format(d.requests) }}</td><td class="n">{{ d.failed }}</td>
+          <td class="n">{{ "{:,}".format(d.tokens) }}</td><td class="n">{{ "%.4f"|format(d.cost) }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</details>
+
+<h2>Nodes</h2>
+<table>
+  <thead><tr><th>Node</th><th>State</th><th class="n">Priority</th><th>Slots</th><th class="n">Models</th></tr></thead>
+  <tbody>
+  {% for n in nodes|sort(attribute="priority") %}
+    <tr><td>{{ n.name }}</td>
+        <td>{% if not n.enabled %}<span class="state off">disabled</span>{% elif n.up %}<span class="state up">up</span>{% else %}<span class="state down">down</span> <span class="muted">{{ n.error }}</span>{% endif %}</td>
+        <td class="n">{{ n.priority }}</td>
+        <td>{% for b, s in n.public().slots.items() %}{{ b }}: {{ queue.busy.get(n.name ~ "/" ~ b, 0) }}/{{ s }} {% endfor %}</td>
+        <td class="n">{{ n.models|length }}</td></tr>
+  {% else %}
+    <tr><td colspan="5" class="muted">No nodes yet: <code>hub add-node NAME URL</code> on the hub's machine.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

@@ -19,11 +19,12 @@ apps ──► ai.example.com (hub) ──┬─► npu-node.ai.example.com     
 
 ## Status
 
-Early: phase 6 of 9 ([plan](docs/PLAN.md)). Nodes run models: chat, completions and embeddings in OpenAI's format, on
+Early: phase 7 of 9 ([plan](docs/PLAN.md)). Nodes run models: chat, completions and embeddings in OpenAI's format, on
 the Rockchip NPU, the RV2's ONNX runtime and Ollama. The hub takes apps' requests with app keys, in OpenAI's API or
 Ollama's, queues them for the nodes, and records each one in PostgreSQL. It also sends them to Claude, Gemini,
 DeepSeek and Kimi when an app names them, with the cost of each and a spending cap per key ([vendors](docs/vendors.md)). Long jobs can go in as batches, in the form of OpenAI's
-Batch API: the hub runs them when the nodes have time ([batches](docs/batches.md)).
+Batch API: the hub runs them when the nodes have time ([batches](docs/batches.md)). A web console shows usage and
+costs, and manages app keys, nodes, vendors, prices and batches ([console](docs/console.md)).
 
 ## Hardware
 
@@ -67,6 +68,7 @@ curl -H "Authorization: Bearer hla_..." http://127.0.0.1:8800/v1/models
 | [Keys and access](docs/keys.md) | Node and app keys, networks, how requests are checked |
 | [The hub](docs/hub.md) | Its database, adding nodes, app keys, model names, the queue, usage records |
 | [Vendors](docs/vendors.md) | Claude, Gemini, DeepSeek and Kimi accounts, prices, spending caps, what is translated |
+| [Console](docs/console.md) | The hub's web page for usage, costs, app keys, nodes, vendors, prices and batches |
 | [Batches](docs/batches.md) | Jobs of many requests, run behind interactive work: `/v1/files` and `/v1/batches` |
 | [API](docs/api.md) | The addresses a node and the hub answer |
 | [Development](docs/development.md) | Code layout, tests, CI |

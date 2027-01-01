@@ -7,6 +7,7 @@ jinja2>=3.1          # chat templates of .rkllm models
 requests>=2.31       # downloading models from Hugging Face
 psycopg>=3.2         # the hub's PostgreSQL, through the system's libpq (no compiling)
 python-multipart>=0.0.18  # file uploads to the hub's /v1/files (batches)
+qrcode>=7.4          # the console's authenticator QR code, in the terminal
 
 # Rockchip NPU (rkllm) only
 numpy>=1.24; platform_machine == "aarch64"

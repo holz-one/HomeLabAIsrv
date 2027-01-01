@@ -41,6 +41,7 @@ Apps don't call nodes: only the hub has a node's key. Apps use the hub's address
 | `POST /v1/chat/completions`, `/v1/completions`, `/v1/embeddings` | app | As on a node; the hub picks the node. `model` in the reply is the public name. The header `X-Served-By` names the node |
 | `POST /v1/files` (multipart: `purpose=batch`, `file`); `GET /v1/files`, `/v1/files/{id}`, `/v1/files/{id}/content`; `DELETE /v1/files/{id}` | app | The key's own files, for [batches](batches.md), as OpenAI's Files API |
 | `POST /v1/batches`; `GET /v1/batches`, `/v1/batches/{id}`; `POST /v1/batches/{id}/cancel` | app | The key's own [batches](batches.md), as OpenAI's Batch API |
+| `/console` | admin key, then a session cookie | The [console](console.md): web pages, not an API |
 | `GET /hub/status` | app | Each node (up or not, its models and slots), the queue, the batch runner, the [embedding guard](hub.md#the-embedding-guard)'s checks, and the database |
 | `POST /api/chat`, `/api/generate`, `/api/embed`, `/api/embeddings`, `/api/show`; `GET /api/tags`, `/api/ps`, `/api/version` | app | Ollama's API, for apps written for Ollama. Streams NDJSON as Ollama does |
 
@@ -67,4 +68,4 @@ OpenAI's libraries work with `base_url="https://ai.example.com/v1"` and the app 
 
 ## Coming
 
-A console for keys, nodes, vendors and usage in phase 7. See the [plan](PLAN.md).
+Moving DuckLakeHouse and the apps to the hub in phase 8. See the [plan](PLAN.md).

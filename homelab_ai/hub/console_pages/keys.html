@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}App keys{% endblock %}
+{% macro limits(r) %}
+<label>Models <span class="muted">patterns, one a line or comma-separated: <code>local/*</code>, <code>claude/*</code>. Empty: every local model, and no vendor's</span>
+  <textarea name="models" rows="2">{{ (r.models if r else [])|join("\n") }}</textarea></label>
+<div class="row">
+  <label>Priority <select name="priority">
+    {% for p in ["interactive", "batch"] %}<option value="{{ p }}"{% if r and r.priority == p %} selected{% endif %}>{{ p }}</option>{% endfor %}
+  </select></label>
+  <label>Requests a minute <input type="number" name="rpm" min="1" value="{{ r.rpm if r and r.rpm else '' }}" placeholder="no limit"></label>
+  <label>Requests at once <input type="number" name="max_parallel" min="1" value="{{ r.max_parallel if r and r.max_parallel else '' }}" placeholder="no limit"></label>
+</div>
+<div class="row">
+  <label>Vendors, USD a day (UTC) <input name="usd_per_day" inputmode="decimal" value="{{ "%g"|format(r.usd_per_day|float) if r and r.usd_per_day else "" }}" placeholder="no cap"></label>
+  <label>Vendors, USD a month (UTC) <input name="usd_per_month" inputmode="decimal" value="{{ "%g"|format(r.usd_per_month|float) if r and r.usd_per_month else "" }}" placeholder="no cap"></label>
+  <label>Keep <select name="keep_bodies">
+    <option value="none"{% if not r or r.keep_bodies == "none" %} selected{% endif %}>counts and times only</option>
+    <option value="full"{% if r and r.keep_bodies == "full" %} selected{% endif %}>prompts and replies too</option>
+  </select></label>
+</div>
+{% endmacro %}
+{% block main %}
+<h1>App keys</h1>
+<table>
+  <thead><tr><th>Id</th><th>App</th><th>May use</th><th>Limits</th><th class="n">Spent today</th><th class="n">This month</th><th>Made</th><th></th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr{% if r.revoked_at %} class="revoked"{% endif %}>
+      <td><code>{{ r.id }}</code></td><td>{{ r.name }}</td>
+      <td>{% if r.models %}{% for m in r.models %}<code>{{ m }}</code> {% endfor %}{% else %}every local model{% endif %}</td>
+      <td>{{ r.priority }}{% if r.rpm %}; {{ r.rpm }}/min{% endif %}{% if r.max_parallel %}; {{ r.max_parallel }} at once{% endif %}{% if r.usd_per_day %}; ${{ "%g"|format(r.usd_per_day|float) }}/day{% endif %}{% if r.usd_per_month %}; ${{ "%g"|format(r.usd_per_month|float) }}/month{% endif %}{% if r.keep_bodies == "full" %}; keeps prompts{% endif %}</td>
+      <td class="n">{% if day.get(r.id) %}${{ "%.4f"|format(day.get(r.id)) }}{% else %}-{% endif %}</td>
+      <td class="n">{% if month.get(r.id) %}${{ "%.4f"|format(month.get(r.id)) }}{% else %}-{% endif %}</td>
+      <td>{{ r.created_at.strftime("%Y-%m-%d") }}{% if r.revoked_at %}<br><span class="state off">revoked {{ r.revoked_at.strftime("%Y-%m-%d") }}</span>{% endif %}</td>
+      <td>
+      {% if not r.revoked_at %}
+        <details class="edit"><summary>Change</summary>
+          <form method="post" class="stack">
+            <input type="hidden" name="token" value="{{ token }}"><input type="hidden" name="id" value="{{ r.id }}">
+            {{ limits(r) }}
+            <button name="do" value="save">Save</button>
+          </form>
+          <form method="post" class="stack">
+            <input type="hidden" name="token" value="{{ token }}"><input type="hidden" name="id" value="{{ r.id }}">
+            <button name="do" value="revoke" class="danger">Revoke {{ r.name }}'s key</button>
+            <span class="muted">It stops working at once; the app needs a new key.</span>
+          </form>
+        </details>
+      {% endif %}
+      </td>
+    </tr>
+  {% else %}
+    <tr><td colspan="8" class="muted">No app keys yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<h2>A new app key</h2>
+<form method="post" class="stack panel">
+  <input type="hidden" name="token" value="{{ token }}">
+  <label>App <input name="name" required placeholder="such as notes or open-webui"></label>
+  {{ limits(None) }}
+  <button name="do" value="new">Make the key</button>
+  <p class="muted">The key is shown once, on the next page. Over plain HTTP it crosses the network as it is: use the
+  hub's HTTPS address, or make it with <code>app new</code> on the hub's machine.</p>
+</form>
+{% endblock %}

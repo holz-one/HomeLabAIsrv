@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Sign in{% endblock %}
+{% block main %}
+<section class="login">
+  <h1>Sign in</h1>
+  <form method="post" action="/console/login{{ '?key=1' if with_key and device else '' }}">
+    <input type="hidden" name="next" value="{{ next }}">
+    {% if with_key %}
+    <p>{% if device %}As {{ device.name }}, with the admin key.{% else %}This browser isn't remembered: the admin key
+       (<code>hladm_...</code>) and a code from your authenticator app.{% endif %}</p>
+    <label>Admin key <input type="password" name="key" autocomplete="current-password" placeholder="hladm_..." required{% if not device %} autofocus{% endif %}></label>
+    {% else %}
+    <p>As <strong>{{ device.name }}</strong>: this browser is remembered.</p>
+    {% endif %}
+    <label>Code from your authenticator app
+      <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" placeholder="123 456" required{% if device or not with_key %} autofocus{% endif %}></label>
+    {% if with_key %}
+    <label class="check"><input type="checkbox" name="remember" checked> Remember this browser for 30 days: then a code is enough</label>
+    {% endif %}
+    <button>Sign in</button>
+  </form>
+  {% if device and not with_key %}
+  <p class="muted"><a href="/console/login?key=1{{ '&next=' ~ next if next else '' }}">Sign in with the admin key instead</a></p>
+  {% endif %}
+  <p class="muted">No admin key yet? On the hub's machine: <code>python -m homelab_ai hub new-admin-key NAME</code>.</p>
+</section>
+{% endblock %}

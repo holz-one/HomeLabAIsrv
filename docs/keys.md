@@ -13,7 +13,8 @@ WebSocket connections are refused.
 | Key | Looks like | Made by | Used by |
 |---|---|---|---|
 | Node key | `hln_<id>_<secret>` | the node | the hub, to call that node |
-| App key | `hla_<id>_<secret>` | the hub: `python -m homelab_ai app new` ([the hub](hub.md#app-keys)) | an app, to call the hub |
+| App key | `hla_<id>_<secret>` | the hub: `python -m homelab_ai app new` ([the hub](hub.md#app-keys)), or the console | an app, to call the hub |
+| Admin key | `hladm_<id>_<secret>` | the hub: `python -m homelab_ai hub new-admin-key NAME` | a person, to sign in to the [console](console.md), with a code from an authenticator app |
 | Vendor key | the vendor's own | you: `hub add-vendor` ([vendors](vendors.md)) | the hub, to call Claude, Gemini, DeepSeek or Kimi |
 
 The `<id>` names a key in logs and lists without giving it away. A key is shown once, when it is made. Only a SHA-256

@@ -58,10 +58,13 @@ class Guard:
     """
     settings(): the config section (node or hub), read on each request.
     accepts(key, scope): whether a key may call; None when keys are not checked here.
+    own_login: paths under these prefixes check who calls themselves (the hub's console, with its sessions); the
+    network check still applies to them.
     """
 
-    def __init__(self, app, settings: Callable[[], dict[str, Any]], accepts: Callable[[str, dict[str, Any]], bool] | None):
-        self.app, self.settings, self.accepts = app, settings, accepts
+    def __init__(self, app, settings: Callable[[], dict[str, Any]], accepts: Callable[[str, dict[str, Any]], bool] | None,
+                 own_login: tuple[str, ...] = ()):
+        self.app, self.settings, self.accepts, self.own_login = app, settings, accepts, own_login
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "websocket":  # nothing here uses them; refuse rather than let one past the checks
@@ -72,7 +75,9 @@ class Guard:
         ip = client_ip(scope, settings["trusted_proxies"])
         if not in_networks(ip, settings["allowed_cidrs"]):
             return await _refuse(send, 403, f"{ip} is not on an allowed network", "permission_error")
-        if scope["path"] not in OPEN_PATHS and self.accepts is not None:
+        path = scope["path"]
+        own = any(path == p or path.startswith(p + "/") for p in self.own_login)
+        if path not in OPEN_PATHS and not own and self.accepts is not None:
             key = keys.from_header(_header(scope, b"authorization"))
             if not key:
                 return await _refuse(send, 401, "Send a key: Authorization: Bearer <key>", "authentication_error")

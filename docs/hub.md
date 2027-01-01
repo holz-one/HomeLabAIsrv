@@ -62,6 +62,8 @@ For `https://` addresses signed by your own CA, set `hub.ca_file` to the CA's ce
 
 ## App keys
 
+They can also be made, changed and revoked in the [console](console.md).
+
 ```bash
 .venv/bin/python -m homelab_ai app new notes                              # every local model
 .venv/bin/python -m homelab_ai app new mail --model 'local/nomic-*' --rpm 60
